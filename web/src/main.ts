@@ -1,0 +1,865 @@
+import { Scene, type GoboState } from "./scene";
+import { LIGHTING_PRESETS, GEL_PRESETS, presetTone, lightingBakeInstruction, BAKE_EXPOSURE_OFFSET, type LightingPreset, type GelPreset } from "./lighting";
+import { generateBackground, generateProp, integrateProduct } from "./api";
+import { initGallery, type GalleryHandle } from "./gallery";
+import {
+  listProjects,
+  saveProject,
+  deleteProject,
+  newProject,
+  type Project,
+} from "./projects";
+import { writePsd } from "ag-psd";
+import "./styles.css";
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+const CANVAS = 1024; // base longest edge of the document
+const scene = new Scene($("stage"), CANVAS);
+
+// Current document size + output resolution (driven by the Canvas controls).
+let doc = { width: CANVAS, height: CANVAS };
+let resolution = "2K";
+function aspectDims(ar: string): { width: number; height: number } {
+  const [w, h] = ar.split(":").map(Number);
+  return w >= h
+    ? { width: CANVAS, height: Math.round((CANVAS * h) / w) }
+    : { width: Math.round((CANVAS * w) / h), height: CANVAS };
+}
+($("aspect") as HTMLSelectElement).addEventListener("change", (e) => {
+  doc = aspectDims((e.target as HTMLSelectElement).value);
+  scene.setDocumentSize(doc.width, doc.height);
+  markDirty();
+});
+($("resolution") as HTMLSelectElement).addEventListener("change", (e) => {
+  resolution = (e.target as HTMLSelectElement).value;
+  markDirty();
+});
+
+let currentLighting: LightingPreset = LIGHTING_PRESETS[0];
+// Prompt-based lighting: when active, the user's text drives the final bake instead of a preset.
+let lightingIsPrompt = false;
+let lightingPromptText = "";
+let gallery: GalleryHandle | undefined;
+
+// --- Project state (the gallery + scene are initialized when a project opens) ---
+let currentProject: Project | null = null;
+let loadingProject = false;
+let currentLightAngle = Math.atan2(LIGHTING_PRESETS[0].light.dir[1], LIGHTING_PRESETS[0].light.dir[0]);
+let saveTimer: number | undefined;
+
+function markDirty() {
+  if (!currentProject || loadingProject) return;
+  clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(saveCurrentProject, 600);
+}
+async function saveCurrentProject() {
+  if (!currentProject) return;
+  currentProject.updatedAt = Date.now();
+  currentProject.aspect = ($("aspect") as HTMLSelectElement).value;
+  currentProject.resolution = resolution;
+  currentProject.lighting = {
+    presetId: currentLighting.id,
+    highlight: parseFloat(($("highlights") as HTMLInputElement).value),
+    shadow: parseFloat(($("shadows") as HTMLInputElement).value),
+    exposure: parseFloat(($("exposure") as HTMLInputElement).value),
+    angle: currentLightAngle,
+    isPrompt: lightingIsPrompt,
+    promptText: lightingPromptText,
+  };
+  currentProject.gel = {
+    hi: currentGel.hi,
+    lo: currentGel.lo,
+    strength: currentGel.strength,
+    angle: currentGel.angle,
+    mix: currentGel.mix,
+  };
+  currentProject.gobo = { ...currentGobo };
+  currentProject.layers = scene.serialize();
+  await saveProject(currentProject);
+}
+
+const setStatus = (msg: string, error = false) => {
+  const el = $("status");
+  el.textContent = msg;
+  el.style.color = error ? "#ff8a80" : "#e7e7e7";
+};
+
+function fileToDataURL(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as string);
+    r.onerror = reject;
+    r.readAsDataURL(file);
+  });
+}
+
+// --- Reference images (lighting + background + prop), threaded into generations ---
+let lightingRefUri: string | null = null;
+let bgRefUri: string | null = null;
+let propRefUri: string | null = null;
+function showRef(boxId: string, name: string | null, onClear: () => void) {
+  const box = $(boxId);
+  box.innerHTML = "";
+  if (!name) return;
+  const span = document.createElement("span");
+  span.textContent = `✓ ${name}`;
+  const btn = document.createElement("button");
+  btn.className = "ref-clear";
+  btn.textContent = "✕";
+  btn.onclick = onClear;
+  box.append(span, btn);
+}
+($("lightRefFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  if (!f) return;
+  lightingRefUri = await fileToDataURL(f);
+  showRef("lightRefInfo", f.name, () => {
+    lightingRefUri = null;
+    showRef("lightRefInfo", null, () => {});
+  });
+  input.value = "";
+});
+($("propRefFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  if (!f) return;
+  propRefUri = await fileToDataURL(f);
+  showRef("propRefInfo", f.name, () => {
+    propRefUri = null;
+    showRef("propRefInfo", null, () => {});
+  });
+  input.value = "";
+});
+($("bgRefFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  if (!f) return;
+  bgRefUri = await fileToDataURL(f);
+  showRef("bgRefInfo", f.name, () => {
+    bgRefUri = null;
+    showRef("bgRefInfo", null, () => {});
+  });
+  input.value = "";
+});
+
+const tilesEl = $("tiles");
+
+// --- Key-light direction dial (sets the angle the key light comes from) ---
+const dial = $("lightDial");
+const dialHandle = dial.querySelector(".dial-handle") as HTMLElement;
+function placeDialHandle(rad: number) {
+  const r = 17;
+  dialHandle.style.transform = `translate(calc(-50% + ${Math.cos(rad) * r}px), calc(-50% + ${
+    Math.sin(rad) * r
+  }px))`;
+}
+function dialAngle(e: PointerEvent): number {
+  const rect = dial.getBoundingClientRect();
+  return Math.atan2(e.clientY - (rect.top + rect.height / 2), e.clientX - (rect.left + rect.width / 2));
+}
+let dialDragging = false;
+function dialUpdate(e: PointerEvent) {
+  const a = dialAngle(e);
+  currentLightAngle = a;
+  scene.setLightAngle(a);
+  placeDialHandle(a);
+  markDirty();
+}
+dial.addEventListener("pointerdown", (e) => {
+  dialDragging = true;
+  dialUpdate(e as PointerEvent);
+});
+window.addEventListener("pointermove", (e) => {
+  if (dialDragging) dialUpdate(e as PointerEvent);
+});
+window.addEventListener("pointerup", () => {
+  dialDragging = false;
+});
+
+// --- Lighting tiles: pick a look → instant native grade on background + product ---
+// Set the exposure/highlights/shadows sliders + readouts and apply them to the scene.
+function setLightLevels(highlight: number, shadow: number, exposure: number) {
+  ($("highlights") as HTMLInputElement).value = String(highlight);
+  $("highlightsVal").textContent = highlight.toFixed(2);
+  scene.setHighlights(highlight);
+  ($("shadows") as HTMLInputElement).value = String(shadow);
+  $("shadowsVal").textContent = shadow.toFixed(2);
+  scene.setShadows(shadow);
+  ($("exposure") as HTMLInputElement).value = String(exposure);
+  $("exposureVal").textContent = exposure.toFixed(2);
+  scene.setExposure(exposure);
+}
+
+function selectLighting(p: LightingPreset, btn: HTMLButtonElement) {
+  currentLighting = p;
+  lightingIsPrompt = false;
+  ($("lightPrompt") as HTMLElement).hidden = true;
+  for (const b of tilesEl.querySelectorAll("button")) b.classList.remove("active");
+  btn.classList.add("active");
+  scene.applyLighting(p.light);
+  const t = presetTone(p.id); // snap exposure/highlights/shadows to this look's defaults
+  setLightLevels(t.highlight, t.shadow, t.exposure);
+  currentLightAngle = Math.atan2(p.light.dir[1], p.light.dir[0]);
+  placeDialHandle(currentLightAngle);
+  setStatus(`Lighting: ${p.label}.`);
+  markDirty();
+}
+
+LIGHTING_PRESETS.forEach((p, i) => {
+  const btn = document.createElement("button");
+  btn.innerHTML = `<span class="swatch" style="background:${p.swatch}"></span><span class="name">${p.label}</span>`;
+  btn.onclick = () => selectLighting(p, btn);
+  tilesEl.appendChild(btn);
+  if (i === 0) {
+    currentLighting = p;
+    btn.classList.add("active"); // default look; relights once a background exists
+    scene.applyLighting(p.light); // prime both grades to the default look
+    placeDialHandle(Math.atan2(p.light.dir[1], p.light.dir[0]));
+  }
+});
+
+// "Custom…" tile: verbal lighting that drives the final bake (the canvas grade is left to the
+// sliders/dial). Selecting it reveals the text box; typing keeps the working look untouched.
+const lightPromptBox = $("lightPrompt") as HTMLTextAreaElement;
+const customLightBtn = document.createElement("button");
+customLightBtn.innerHTML =
+  `<span class="swatch" style="background:linear-gradient(135deg,#3a3a3a,#5a5a5a)">` +
+  `<span class="tile-glyph">✎</span></span><span class="name">Custom…</span>`;
+customLightBtn.onclick = () => {
+  lightingIsPrompt = true;
+  lightPromptBox.hidden = false;
+  lightPromptBox.focus();
+  for (const b of tilesEl.querySelectorAll("button")) b.classList.remove("active");
+  customLightBtn.classList.add("active");
+  setStatus("Custom lighting: describe the setup; it drives the final render.");
+  markDirty();
+};
+tilesEl.appendChild(customLightBtn);
+lightPromptBox.addEventListener("input", () => {
+  lightingPromptText = lightPromptBox.value;
+  markDirty();
+});
+
+/** The lighting instruction sent to the final bake — the user's prompt when in custom mode,
+ *  otherwise the selected preset's researched description + derived direction. */
+function lightingInstruction(): string {
+  if (lightingIsPrompt && lightingPromptText.trim()) {
+    return (
+      `${lightingPromptText.trim()} Make every product and prop shadow fall in one consistent ` +
+      `direction, matching the rough shadows already visible in the first (layout) image.`
+    );
+  }
+  // Use the LIVE light direction (the dial may have rotated it off the preset default), so the
+  // bake's shadow angle matches what the user set in the UI — not the preset's hardcoded vector.
+  const dir: [number, number] = [Math.cos(currentLightAngle), Math.sin(currentLightAngle)];
+  return lightingBakeInstruction(currentLighting, dir);
+}
+const lightingLabel = () => (lightingIsPrompt ? "Custom lighting" : currentLighting.label);
+
+// --- Highlight / shadow / exposure (global, applies on top of the selected look) ---
+function wireSlider(id: string, apply: (v: number) => void) {
+  const input = $(id) as HTMLInputElement;
+  const out = $(`${id}Val`);
+  const update = () => {
+    const v = parseFloat(input.value);
+    apply(v);
+    out.textContent = v.toFixed(2);
+    markDirty();
+  };
+  input.addEventListener("input", update);
+  update(); // initialize readout + apply default
+}
+wireSlider("highlights", (v) => scene.setHighlights(v));
+wireSlider("shadows", (v) => scene.setShadows(v));
+wireSlider("exposure", (v) => scene.setExposure(v));
+
+// --- Color / Gel: duotone tint tiles + a custom color, applied over the scene ---
+type RGB = [number, number, number];
+const gelTilesEl = $("gelTiles");
+const gelHiInput = $("gelColorHi") as HTMLInputElement;
+const gelLoInput = $("gelColorLo") as HTMLInputElement;
+const gelStrengthInput = $("gelStrength") as HTMLInputElement;
+let currentGel = { hi: [1, 1, 1] as RGB, lo: [1, 1, 1] as RGB, strength: 0, angle: 135, mix: 0.5 };
+
+const hexToRgb01 = (hex: string): RGB => [
+  parseInt(hex.slice(1, 3), 16) / 255,
+  parseInt(hex.slice(3, 5), 16) / 255,
+  parseInt(hex.slice(5, 7), 16) / 255,
+];
+const rgb01ToHex = (c: RGB): string =>
+  "#" + c.map((v) => Math.round(clamp01(v) * 255).toString(16).padStart(2, "0")).join("");
+function clamp01(v: number) {
+  return Math.max(0, Math.min(1, v));
+}
+function applyGel() {
+  scene.setGel(currentGel.hi, currentGel.lo, currentGel.strength, currentGel.angle, currentGel.mix);
+  gelStrengthInput.value = String(currentGel.strength);
+  $("gelStrengthVal").textContent = currentGel.strength.toFixed(2);
+  gelHiInput.value = rgb01ToHex(currentGel.hi);
+  gelLoInput.value = rgb01ToHex(currentGel.lo);
+  ($("gelAngle") as HTMLInputElement).value = String(currentGel.angle);
+  $("gelAngleVal").textContent = String(Math.round(currentGel.angle));
+  ($("gelMix") as HTMLInputElement).value = String(currentGel.mix);
+  $("gelMixVal").textContent = currentGel.mix.toFixed(2);
+}
+function selectGel(p: GelPreset, btn: HTMLButtonElement) {
+  currentGel = { ...currentGel, hi: [...p.hi] as RGB, lo: [...p.lo] as RGB, strength: p.strength };
+  for (const b of gelTilesEl.querySelectorAll("button")) b.classList.remove("active");
+  btn.classList.add("active");
+  applyGel();
+  markDirty();
+}
+GEL_PRESETS.forEach((p, i) => {
+  const btn = document.createElement("button");
+  btn.innerHTML = `<span class="swatch" style="background:${p.swatch}"></span><span class="name">${p.label}</span>`;
+  btn.onclick = () => selectGel(p, btn);
+  gelTilesEl.appendChild(btn);
+  if (i === 0) btn.classList.add("active"); // None
+});
+function onGelColorChange() {
+  const hi = hexToRgb01(gelHiInput.value);
+  const lo = hexToRgb01(gelLoInput.value);
+  const strength = currentGel.strength > 0 ? currentGel.strength : 0.5;
+  currentGel = { ...currentGel, hi, lo, strength };
+  for (const b of gelTilesEl.querySelectorAll("button")) b.classList.remove("active");
+  applyGel();
+  markDirty();
+}
+gelHiInput.addEventListener("input", onGelColorChange);
+gelLoInput.addEventListener("input", onGelColorChange);
+gelStrengthInput.addEventListener("input", () => {
+  currentGel.strength = parseFloat(gelStrengthInput.value);
+  scene.setGel(currentGel.hi, currentGel.lo, currentGel.strength, currentGel.angle, currentGel.mix);
+  $("gelStrengthVal").textContent = currentGel.strength.toFixed(2);
+  markDirty();
+});
+($("gelAngle") as HTMLInputElement).addEventListener("input", (e) => {
+  currentGel.angle = parseFloat((e.target as HTMLInputElement).value);
+  $("gelAngleVal").textContent = String(Math.round(currentGel.angle));
+  scene.setGel(currentGel.hi, currentGel.lo, currentGel.strength, currentGel.angle, currentGel.mix);
+  markDirty();
+});
+($("gelMix") as HTMLInputElement).addEventListener("input", (e) => {
+  currentGel.mix = parseFloat((e.target as HTMLInputElement).value);
+  $("gelMixVal").textContent = currentGel.mix.toFixed(2);
+  scene.setGel(currentGel.hi, currentGel.lo, currentGel.strength, currentGel.angle, currentGel.mix);
+  markDirty();
+});
+
+// --- Gobo / Dapple: procedural patterns or a custom uploaded mask ---
+let currentGobo: GoboState = { pattern: "none", angle: 0, scale: 0.5, softness: 0.3, intensity: 0.5, customUrl: "", promptText: "" };
+function applyGobo() {
+  void scene.setGobo(currentGobo);
+}
+// A textual description of the active gobo for the final-bake prompt (so nano-banana
+// reinforces the patterned shadows, not just preserves what's in the composite).
+function goboDescription(): string | undefined {
+  if (currentGobo.pattern === "none") return undefined;
+  // Prompt mode: the user's own words drive the gobo, with no procedural mask.
+  if (currentGobo.pattern === "prompt") {
+    const text = (currentGobo.promptText ?? "").trim();
+    if (!text) return undefined;
+    return (
+      `GOBO: The scene is lit through a patterned gobo described as: ${text}. Cast these patterned ` +
+      `shadows consistently across the surface, the product, and the props.`
+    );
+  }
+  const names: Record<GoboState["pattern"], string> = {
+    none: "",
+    blinds: "horizontal window-blind",
+    vblinds: "vertical window-blind",
+    window: "window-grid",
+    panels: "window-pane",
+    diagonal: "diagonal slat",
+    lattice: "lattice",
+    mesh: "fine mesh/screen",
+    dapple: "dappled",
+    leaves: "dappled foliage/leaf",
+    prompt: "patterned",
+    custom: "patterned",
+  };
+  const name = names[currentGobo.pattern] || "patterned";
+  const soft = currentGobo.softness < 0.33 ? "hard-edged" : currentGobo.softness < 0.66 ? "soft" : "very soft";
+  const depth = currentGobo.intensity < 0.4 ? "subtle" : currentGobo.intensity < 0.7 ? "moderate" : "strong";
+  return (
+    `GOBO: The scene is lit through a ${name} gobo, casting ${depth}, ${soft} patterned shadows at ` +
+    `roughly ${Math.round(currentGobo.angle)} degrees. Keep these ${name} patterned shadows falling ` +
+    `consistently across the surface, the product, and the props.`
+  );
+}
+
+function clearGoboCustom() {
+  currentGobo = { ...currentGobo, pattern: "none", customUrl: "" };
+  ($("goboPattern") as HTMLSelectElement).value = "none";
+  ($("goboPrompt") as HTMLElement).hidden = true;
+  showRef("goboFileInfo", null, () => {});
+  applyGobo();
+  markDirty();
+}
+($("goboPattern") as HTMLSelectElement).addEventListener("change", (e) => {
+  currentGobo.pattern = (e.target as HTMLSelectElement).value as GoboState["pattern"];
+  ($("goboPrompt") as HTMLElement).hidden = currentGobo.pattern !== "prompt";
+  applyGobo();
+  markDirty();
+});
+($("goboPrompt") as HTMLInputElement).addEventListener("input", (e) => {
+  currentGobo.promptText = (e.target as HTMLInputElement).value;
+  markDirty();
+});
+($("goboFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const f = input.files?.[0];
+  if (!f) return;
+  currentGobo.customUrl = await fileToDataURL(f);
+  currentGobo.pattern = "custom";
+  ($("goboPattern") as HTMLSelectElement).value = "custom";
+  showRef("goboFileInfo", f.name, clearGoboCustom);
+  applyGobo();
+  markDirty();
+  input.value = "";
+});
+function wireGoboSlider(id: string, key: "angle" | "scale" | "softness" | "intensity") {
+  const input = $(id) as HTMLInputElement;
+  const out = $(`${id}Val`);
+  input.addEventListener("input", () => {
+    const v = parseFloat(input.value);
+    currentGobo[key] = v;
+    out.textContent = key === "angle" ? String(Math.round(v)) : v.toFixed(2);
+    applyGobo();
+    markDirty();
+  });
+}
+wireGoboSlider("goboAngle", "angle");
+wireGoboSlider("goboScale", "scale");
+wireGoboSlider("goboSoftness", "softness");
+wireGoboSlider("goboIntensity", "intensity");
+
+// --- Collapsible side-panel sections (click the header to twirl) ---
+for (const sec of document.querySelectorAll<HTMLElement>("section.collapsible")) {
+  const h = sec.querySelector("h2");
+  if (!h) continue;
+  const tw = document.createElement("span");
+  tw.className = "twirl";
+  tw.textContent = sec.classList.contains("collapsed") ? "▸ " : "▾ ";
+  h.prepend(tw);
+  h.addEventListener("click", () => {
+    const collapsed = sec.classList.toggle("collapsed");
+    tw.textContent = collapsed ? "▸ " : "▾ ";
+  });
+}
+
+// --- Layers panel (visibility, drag-reorder, delete, select) ---
+const layersEl = $("layers");
+let dragId: string | null = null;
+function renderLayers() {
+  layersEl.innerHTML = "";
+  const layers = scene.getLayers(); // top-first
+  if (layers.length === 0) {
+    layersEl.innerHTML = `<div class="layers-empty">No layers yet — add a background or product.</div>`;
+    return;
+  }
+  for (const l of layers) {
+    const row = document.createElement("div");
+    row.className = `layer-row${l.selected ? " selected" : ""}${l.visible ? "" : " hidden"}`;
+    row.draggable = true;
+
+    const eye = document.createElement("button");
+    eye.textContent = l.visible ? "◉" : "○";
+    eye.title = "Toggle visibility";
+    eye.onclick = (e) => {
+      e.stopPropagation();
+      scene.setLayerVisible(l.id, !l.visible);
+    };
+
+    const name = document.createElement("span");
+    name.className = "layer-name";
+    name.textContent = l.name;
+    name.title = "Double-click to rename";
+    name.ondblclick = (e) => {
+      e.stopPropagation();
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "layer-name-edit";
+      input.value = l.name;
+      input.onclick = (ev) => ev.stopPropagation();
+      input.onkeydown = (ev) => {
+        if (ev.key === "Enter") input.blur();
+        else if (ev.key === "Escape") {
+          input.value = l.name;
+          input.blur();
+        }
+      };
+      input.onblur = () => scene.renameLayer(l.id, input.value);
+      name.replaceWith(input);
+      input.focus();
+      input.select();
+    };
+
+    const dup = document.createElement("button");
+    dup.textContent = "⎘";
+    dup.title = "Duplicate layer";
+    dup.onclick = (e) => {
+      e.stopPropagation();
+      scene.duplicateLayer(l.id);
+    };
+
+    const del = document.createElement("button");
+    del.textContent = "✕";
+    del.title = "Delete layer";
+    del.onclick = (e) => {
+      e.stopPropagation();
+      scene.removeLayer(l.id);
+    };
+
+    row.append(eye, name, dup, del);
+    row.onclick = () => scene.selectLayer(l.id);
+    row.addEventListener("dragstart", () => {
+      dragId = l.id;
+    });
+    row.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      row.classList.add("dragover");
+    });
+    row.addEventListener("dragleave", () => row.classList.remove("dragover"));
+    row.addEventListener("drop", (e) => {
+      e.preventDefault();
+      row.classList.remove("dragover");
+      if (dragId && dragId !== l.id) reorderLayers(dragId, l.id);
+      dragId = null;
+    });
+    layersEl.appendChild(row);
+  }
+  // Per-selected-layer controls reflect the selected (non-background) layer.
+  const sel = layers.find((l) => l.selected);
+  const editable = !!sel && sel.kind !== "background";
+  shadowLenInput.disabled = !editable;
+  if (editable && sel) {
+    shadowLenInput.value = String(sel.shadowDist);
+    $("shadowLenVal").textContent = sel.shadowDist.toFixed(1);
+  }
+}
+const shadowLenInput = $("shadowLen") as HTMLInputElement;
+const selectedId = () => scene.getLayers().find((l) => l.selected)?.id;
+shadowLenInput.addEventListener("input", () => {
+  const id = selectedId();
+  if (!id) return;
+  const v = parseFloat(shadowLenInput.value);
+  $("shadowLenVal").textContent = v.toFixed(1);
+  scene.setLayerShadowDist(id, v); // fires onChange → autosave
+});
+function reorderLayers(fromId: string, toId: string) {
+  const order = scene.getLayers().map((l) => l.id); // top-first
+  const fi = order.indexOf(fromId);
+  const ti = order.indexOf(toId);
+  if (fi < 0 || ti < 0) return;
+  order.splice(ti, 0, order.splice(fi, 1)[0]);
+  scene.reorderLayers(order);
+}
+scene.onLayersChanged = renderLayers;
+renderLayers();
+
+const baseName = (f: File) => f.name.replace(/\.[^./\\]+$/, "") || f.name;
+
+// --- Product upload (multiple allowed; named after the file) ---
+($("productFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  await scene.addProduct(await fileToDataURL(file), baseName(file));
+  setStatus("Product placed. Drag to move; corner handles scale, top handle rotates.");
+  input.value = ""; // allow re-uploading the same file / another product
+});
+
+// --- Upload a finished prop image directly as a transparent prop layer ---
+($("propFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  await scene.addProp(await fileToDataURL(file), baseName(file));
+  setStatus("Prop added.");
+  input.value = "";
+});
+
+// --- Background: upload or generate (each adds a new layer, named accordingly) ---
+($("bgFile") as HTMLInputElement).addEventListener("change", async (e) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  await scene.addBackground(await fileToDataURL(file), baseName(file));
+  setStatus("Background added.");
+  input.value = "";
+});
+
+$("genBg").addEventListener("click", async () => {
+  const prompt = ($("bgPrompt") as HTMLInputElement).value.trim();
+  if (!prompt) return setStatus("Enter a background prompt.", true);
+  setBusy(true);
+  setStatus("Generating background… (backend / fal.ai)");
+  try {
+    const url = await generateBackground(prompt, doc, currentLighting.prompt, lightingRefUri ?? undefined, resolution, bgRefUri ? [bgRefUri] : undefined);
+    await scene.addBackground(url, prompt);
+    gallery?.add("background", url, currentLighting.label);
+    setStatus("Background generated.");
+  } catch (err) {
+    setStatus((err as Error).message, true);
+  } finally {
+    setBusy(false);
+  }
+});
+
+// --- Add Prop (generated, background-removed → transparent layer) ---
+$("addProp").addEventListener("click", async () => {
+  const prompt = ($("propPrompt") as HTMLInputElement).value.trim();
+  if (!prompt) return setStatus("Describe the prop first.", true);
+  setBusy(true);
+  setStatus("Generating prop… (nano-banana + cutout)");
+  try {
+    // Props are generated flat-lit (cleaner composite asset; relit at the final bake),
+    // so we only pass an optional appearance reference — no scene/lighting.
+    const url = await generateProp(prompt, {
+      refs: propRefUri ? [propRefUri] : undefined,
+    });
+    await scene.addProp(url, prompt);
+    gallery?.add("prop", url, currentLighting.label);
+    setStatus("Prop added as a transparent layer.");
+  } catch (err) {
+    setStatus((err as Error).message, true);
+  } finally {
+    setBusy(false);
+  }
+});
+
+// --- Render Final (polished nano-banana bake) ---
+$("renderFinal").addEventListener("click", async () => {
+  const references = scene.getReferenceImages(); // products then props, in upload order
+  if (references.length === 0) return setStatus("Add a product first.", true);
+  setBusy(true);
+  setStatus("Rendering final… (nano-banana; product-faithful)");
+  try {
+    // Hidden exposure bias on the reference sent to the bake (per-preset override or default).
+    const composite = await scene.getCompositeDataURL(currentLighting.bakeExposure ?? BAKE_EXPOSURE_OFFSET);
+    // === DEBUG (temporary — delete this block to remove): surface the exact reference image
+    // sent to nano-banana in the strip, alongside the output, to inspect the exposure offset. ===
+    await gallery?.add("final", composite, `⚠ SENT REF — ${lightingLabel()}`);
+    // === end DEBUG ===
+    const finalUrl = await integrateProduct(
+      composite,
+      references,
+      doc,
+      lightingInstruction(),
+      lightingRefUri ?? undefined,
+      resolution,
+      goboDescription()
+    );
+    await gallery?.add("final", finalUrl, lightingLabel(), true); // open in lightbox
+    setStatus("Final rendered — saved to the gallery (strip below / ⊞ Gallery).");
+  } catch (err) {
+    setStatus((err as Error).message, true);
+  } finally {
+    setBusy(false);
+  }
+});
+
+// --- Export PSD (editable layers + a bundled folder of the flat generations) ---
+function imageToCanvas(url: string, w: number, h: number): Promise<HTMLCanvasElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
+      c.getContext("2d")!.drawImage(img, 0, 0, w, h);
+      resolve(c);
+    };
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+$("exportPsd").addEventListener("click", async () => {
+  const layers = scene.exportLayers(); // bottom-first
+  if (layers.length === 0) return setStatus("Nothing to export yet.", true);
+  setBusy(true);
+  setStatus("Building PSD…");
+  try {
+    const children: any[] = layers.map((l) => ({
+      name: l.name,
+      canvas: l.canvas,
+      hidden: !l.visible,
+    }));
+    // Color gel + gobo/dapple as their own multiply layers over the composition.
+    const gelCanvas = scene.getGelCanvas();
+    if (gelCanvas) children.push({ name: "Color Gel", canvas: gelCanvas, blendMode: "multiply" });
+    const goboCanvas = scene.getGoboCanvas();
+    if (goboCanvas) children.push({ name: "Gobo / Dapple", canvas: goboCanvas, blendMode: "multiply" });
+    // Bundle all flat final generations into a (collapsed, hidden) folder on top.
+    const finals = gallery?.getFinals() ?? [];
+    if (finals.length) {
+      const canvases = await Promise.all(finals.map((f) => imageToCanvas(f.dataUrl, doc.width, doc.height)));
+      children.push({
+        name: "Generations",
+        opened: false,
+        hidden: true,
+        children: finals.map((f, i) => ({ name: f.name, canvas: canvases[i] })),
+      });
+    }
+    const buffer = writePsd({ width: doc.width, height: doc.height, children });
+    const blob = new Blob([buffer], { type: "image/vnd.adobe.photoshop" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "flat-lay.psd";
+    a.click();
+    URL.revokeObjectURL(a.href);
+    setStatus("PSD exported (layers + Generations folder).");
+  } catch (err) {
+    setStatus((err as Error).message, true);
+  } finally {
+    setBusy(false);
+  }
+});
+
+function setBusy(busy: boolean) {
+  for (const id of ["genBg", "renderFinal", "bgFile", "productFile", "addProp", "exportPsd"]) {
+    ($(id) as HTMLButtonElement | HTMLInputElement).disabled = busy;
+  }
+}
+
+// --- Projects: launcher (create/open/delete) + open/restore ---
+async function openProjectObject(p: Project) {
+  loadingProject = true;
+  currentProject = p;
+
+  // Reset transient inputs/references so a new/other project doesn't inherit old text.
+  ($("bgPrompt") as HTMLInputElement).value = "";
+  ($("propPrompt") as HTMLInputElement).value = "";
+  lightingRefUri = null;
+  showRef("lightRefInfo", null, () => {});
+  bgRefUri = null;
+  showRef("bgRefInfo", null, () => {});
+  propRefUri = null;
+  showRef("propRefInfo", null, () => {});
+
+  // Canvas
+  ($("aspect") as HTMLSelectElement).value = p.aspect;
+  doc = aspectDims(p.aspect);
+  scene.setDocumentSize(doc.width, doc.height);
+  ($("resolution") as HTMLSelectElement).value = p.resolution;
+  resolution = p.resolution;
+
+  // Lighting
+  const preset = LIGHTING_PRESETS.find((x) => x.id === p.lighting.presetId) ?? LIGHTING_PRESETS[0];
+  currentLighting = preset;
+  for (const b of tilesEl.querySelectorAll("button")) b.classList.remove("active");
+  (tilesEl.children[LIGHTING_PRESETS.indexOf(preset)] as HTMLElement)?.classList.add("active");
+  scene.applyLighting(preset.light);
+  // Restore the project's saved tone (may differ from the preset's defaults if adjusted).
+  setLightLevels(p.lighting.highlight, p.lighting.shadow, p.lighting.exposure);
+  currentLightAngle = p.lighting.angle;
+  scene.setLightAngle(p.lighting.angle);
+  placeDialHandle(p.lighting.angle);
+  // Custom (prompt-based) lighting overrides the preset tile selection when saved.
+  lightingPromptText = p.lighting.promptText ?? "";
+  lightPromptBox.value = lightingPromptText;
+  lightingIsPrompt = !!p.lighting.isPrompt;
+  lightPromptBox.hidden = !lightingIsPrompt;
+  if (lightingIsPrompt) {
+    for (const b of tilesEl.querySelectorAll("button")) b.classList.remove("active");
+    customLightBtn.classList.add("active");
+  }
+
+  // Gel
+  currentGel = p.gel
+    ? {
+        hi: p.gel.hi as RGB,
+        lo: p.gel.lo as RGB,
+        strength: p.gel.strength,
+        angle: p.gel.angle ?? 135,
+        mix: p.gel.mix ?? 0.5,
+      }
+    : { hi: [1, 1, 1], lo: [1, 1, 1], strength: 0, angle: 135, mix: 0.5 };
+  for (const b of gelTilesEl.querySelectorAll("button")) b.classList.remove("active");
+  if (currentGel.strength === 0) gelTilesEl.children[0]?.classList.add("active");
+  applyGel();
+
+  // Gobo
+  currentGobo = p.gobo
+    ? { ...p.gobo, softness: p.gobo.softness ?? 0.3, promptText: p.gobo.promptText ?? "" }
+    : { pattern: "none", angle: 0, scale: 0.5, softness: 0.3, intensity: 0.5, customUrl: "", promptText: "" };
+  ($("goboPattern") as HTMLSelectElement).value = currentGobo.pattern;
+  ($("goboPrompt") as HTMLInputElement).value = currentGobo.promptText ?? "";
+  ($("goboPrompt") as HTMLElement).hidden = currentGobo.pattern !== "prompt";
+  ($("goboAngle") as HTMLInputElement).value = String(currentGobo.angle);
+  $("goboAngleVal").textContent = String(Math.round(currentGobo.angle));
+  ($("goboScale") as HTMLInputElement).value = String(currentGobo.scale);
+  $("goboScaleVal").textContent = currentGobo.scale.toFixed(2);
+  ($("goboSoftness") as HTMLInputElement).value = String(currentGobo.softness);
+  $("goboSoftnessVal").textContent = currentGobo.softness.toFixed(2);
+  ($("goboIntensity") as HTMLInputElement).value = String(currentGobo.intensity);
+  $("goboIntensityVal").textContent = currentGobo.intensity.toFixed(2);
+  showRef("goboFileInfo", currentGobo.pattern === "custom" ? "custom mask" : null, clearGoboCustom);
+  await scene.setGobo(currentGobo);
+
+  // Layers + gallery
+  await scene.loadLayers(p.layers);
+  if (!gallery) gallery = await initGallery(p.id);
+  else await gallery.setProject(p.id);
+
+  loadingProject = false;
+  $("launcher").classList.add("hidden");
+  setStatus(`Project: ${p.name}`);
+}
+
+async function refreshLauncher() {
+  const list = $("projectList");
+  list.innerHTML = "";
+  const projects = await listProjects();
+  if (projects.length === 0) {
+    list.innerHTML = `<div class="launcher-empty">No projects yet — create one above.</div>`;
+    return;
+  }
+  for (const p of projects) {
+    const row = document.createElement("div");
+    row.className = "project-row";
+    const open = document.createElement("button");
+    open.className = "project-open";
+    open.textContent = p.name;
+    open.onclick = () => openProjectObject(p);
+    const del = document.createElement("button");
+    del.className = "project-del";
+    del.textContent = "✕";
+    del.title = "Delete project";
+    del.onclick = async (e) => {
+      e.stopPropagation();
+      if (confirm(`Delete project "${p.name}"? This removes its saved state.`)) {
+        await deleteProject(p.id);
+        refreshLauncher();
+      }
+    };
+    row.append(open, del);
+    list.appendChild(row);
+  }
+}
+
+$("createProject").addEventListener("click", async () => {
+  const nameInput = $("newProjectName") as HTMLInputElement;
+  const p = newProject(nameInput.value);
+  await saveProject(p);
+  nameInput.value = "";
+  await openProjectObject(p);
+});
+$("projectsBtn").addEventListener("click", async () => {
+  await saveCurrentProject();
+  await refreshLauncher();
+  $("launcher").classList.remove("hidden");
+});
+
+// Persist state changes (transforms, layer ops) via the scene; flush on tab hide.
+scene.onChange = markDirty;
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") saveCurrentProject();
+});
+
+refreshLauncher();
+setStatus("Open a project or create one to begin.");

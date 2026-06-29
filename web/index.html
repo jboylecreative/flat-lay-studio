@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Flat Lay Web Prototype</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <div id="stageWrap">
+        <div id="stage"></div>
+        <div id="hint">Drag to move · handles scale/rotate · scroll to zoom · Space-drag to pan</div>
+        <div id="renderStrip" class="render-strip empty"></div>
+      </div>
+
+      <aside id="panel">
+        <div class="panel-head">
+          <h1>Flat Lay Studio <span class="tag">web</span></h1>
+          <div class="head-btns">
+            <button id="projectsBtn" class="ghost-btn">≡ Projects</button>
+            <button id="galleryBtn" class="ghost-btn">⊞ Gallery</button>
+          </div>
+        </div>
+
+        <section>
+          <h2>Canvas</h2>
+          <label>Aspect ratio
+            <select id="aspect">
+              <option value="1:1">1 : 1 (square)</option>
+              <option value="4:5">4 : 5 (portrait)</option>
+              <option value="2:3">2 : 3 (portrait)</option>
+              <option value="3:4">3 : 4 (portrait)</option>
+              <option value="9:16">9 : 16 (tall)</option>
+              <option value="5:4">5 : 4 (landscape)</option>
+              <option value="3:2">3 : 2 (landscape)</option>
+              <option value="4:3">4 : 3 (landscape)</option>
+              <option value="16:9">16 : 9 (wide)</option>
+            </select>
+          </label>
+          <label>Resolution
+            <select id="resolution">
+              <option value="1K">1K</option>
+              <option value="2K" selected>2K</option>
+              <option value="4K">4K</option>
+            </select>
+          </label>
+        </section>
+
+        <section>
+          <h2>Background</h2>
+          <input type="text" id="bgPrompt" placeholder="e.g. warm marble surface" />
+          <button id="genBg">Generate Background</button>
+          <div class="btn-row">
+            <label class="filebtn">Upload image<input type="file" id="bgFile" accept="image/*" hidden /></label>
+            <label class="filebtn">Upload reference<input type="file" id="bgRefFile" accept="image/*" hidden /></label>
+          </div>
+          <div id="bgRefInfo" class="ref-info"></div>
+        </section>
+
+        <section>
+          <h2>Product</h2>
+          <label class="filebtn">Upload product (PNG)<input type="file" id="productFile" accept="image/png,image/jpeg" hidden /></label>
+        </section>
+
+        <section>
+          <h2>Props</h2>
+          <input type="text" id="propPrompt" placeholder="e.g. a sliced lemon" />
+          <button id="addProp">Add Prop</button>
+          <div class="btn-row">
+            <label class="filebtn">Upload image<input type="file" id="propFile" accept="image/png,image/jpeg" hidden /></label>
+            <label class="filebtn">Upload reference<input type="file" id="propRefFile" accept="image/*" hidden /></label>
+          </div>
+          <div id="propRefInfo" class="ref-info"></div>
+        </section>
+
+        <section>
+          <h2>Layers</h2>
+          <div id="layers" class="layers"></div>
+          <label>Individual Shadow Length <span id="shadowLenVal" class="val">1.0</span><input type="range" id="shadowLen" min="0" max="10" step="0.05" value="1" disabled /></label>
+        </section>
+
+        <section class="collapsible">
+          <h2>Lighting</h2>
+          <div id="tiles" class="tiles"></div>
+          <textarea id="lightPrompt" class="prompt-box" rows="3" placeholder="Describe your lighting setup… (e.g. a single hard spotlight from the upper-left, deep shadows)" hidden></textarea>
+          <div class="light-controls">
+            <div class="dial-wrap">
+              <div id="lightDial" class="dial" title="Key light direction"><div class="dial-handle"></div></div>
+              <span class="dial-caption">Light<br />Direction</span>
+            </div>
+            <div class="sliders">
+              <label>Exposure <span id="exposureVal" class="val">1.00</span><input type="range" id="exposure" min="0.5" max="1.5" step="0.01" value="1" /></label>
+              <label>Highlights <span id="highlightsVal" class="val">0.55</span><input type="range" id="highlights" min="0" max="1.5" step="0.01" value="0.55" /></label>
+              <label>Shadows <span id="shadowsVal" class="val">1.00</span><input type="range" id="shadows" min="0" max="2" step="0.01" value="1" /></label>
+            </div>
+          </div>
+          <label class="filebtn">Lighting reference (optional)<input type="file" id="lightRefFile" accept="image/*" hidden /></label>
+          <div id="lightRefInfo" class="ref-info"></div>
+        </section>
+
+        <section class="collapsible collapsed">
+          <h2>Color / Gel</h2>
+          <div id="gelTiles" class="tiles"></div>
+          <div class="light-controls">
+            <label class="gel-custom">Hi<br /><input type="color" id="gelColorHi" value="#ffffff" /></label>
+            <label class="gel-custom">Lo<br /><input type="color" id="gelColorLo" value="#ffffff" /></label>
+            <div class="sliders">
+              <label>Strength <span id="gelStrengthVal" class="val">0.00</span><input type="range" id="gelStrength" min="0" max="1" step="0.01" value="0" /></label>
+              <label>Angle <span id="gelAngleVal" class="val">135</span><input type="range" id="gelAngle" min="0" max="360" step="1" value="135" /></label>
+              <label>Mix <span id="gelMixVal" class="val">0.50</span><input type="range" id="gelMix" min="0" max="1" step="0.01" value="0.5" /></label>
+            </div>
+          </div>
+        </section>
+
+        <section class="collapsible collapsed">
+          <h2>Gobo</h2>
+          <label>Pattern
+            <select id="goboPattern">
+              <option value="none">None</option>
+              <option value="blinds">Blinds (horizontal)</option>
+              <option value="vblinds">Blinds (vertical)</option>
+              <option value="window">Window Grid</option>
+              <option value="panels">Window Panels</option>
+              <option value="diagonal">Diagonal Slats</option>
+              <option value="lattice">Lattice</option>
+              <option value="mesh">Mesh / Screen</option>
+              <option value="dapple">Dappled</option>
+              <option value="leaves">Foliage / Leaves</option>
+              <option value="prompt">Describe (prompt)…</option>
+              <option value="custom">Custom…</option>
+            </select>
+          </label>
+          <input type="text" id="goboPrompt" placeholder="e.g. dappled light through palm leaves from the left" hidden />
+          <label class="filebtn">Upload gobo mask<input type="file" id="goboFile" accept="image/*" hidden /></label>
+          <div id="goboFileInfo" class="ref-info"></div>
+          <label>Angle <span id="goboAngleVal" class="val">0</span><input type="range" id="goboAngle" min="0" max="180" step="1" value="0" /></label>
+          <label>Scale <span id="goboScaleVal" class="val">0.50</span><input type="range" id="goboScale" min="0" max="3" step="0.01" value="0.5" /></label>
+          <label>Softness <span id="goboSoftnessVal" class="val">0.30</span><input type="range" id="goboSoftness" min="0" max="1" step="0.01" value="0.3" /></label>
+          <label>Intensity <span id="goboIntensityVal" class="val">0.50</span><input type="range" id="goboIntensity" min="0" max="1" step="0.01" value="0.5" /></label>
+        </section>
+
+        <section>
+          <h2>Output</h2>
+          <button id="renderFinal" class="primary">Render Final (nano-banana)</button>
+          <button id="exportPsd">Export PSD</button>
+          <div id="status">Upload a product and a background to begin.</div>
+        </section>
+      </aside>
+    </div>
+
+    <!-- Launcher / intro: create or open a project -->
+    <div id="launcher" class="launcher">
+      <div class="launcher-card">
+        <h1>Flat Lay Studio</h1>
+        <p class="launcher-sub">Open a project or start a new one.</p>
+        <div class="launcher-new">
+          <input type="text" id="newProjectName" placeholder="New project name" />
+          <button id="createProject" class="primary">Create</button>
+        </div>
+        <div id="projectList" class="project-list"></div>
+      </div>
+    </div>
+
+    <!-- Full-window gallery of every generated image -->
+    <div id="gallery" class="gallery hidden">
+      <div class="gallery-bar">
+        <strong>Gallery</strong>
+        <div id="galleryFilters" class="gallery-filters"></div>
+        <button id="galleryClose">Close</button>
+      </div>
+      <div id="galleryGrid" class="gallery-grid"></div>
+    </div>
+
+    <!-- Lightbox for a single image -->
+    <div id="lightbox" class="lightbox hidden">
+      <button id="lightboxClose" class="lb-close">✕</button>
+      <img id="lightboxImg" alt="" />
+      <div class="lb-actions">
+        <button id="lightboxDownload">Download</button>
+        <button id="lightboxDelete">Delete</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
