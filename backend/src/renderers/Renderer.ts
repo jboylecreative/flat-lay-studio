@@ -61,6 +61,8 @@ export interface Renderer {
   generateBackground(input: GenerateBackgroundInput): Promise<ImageResult>;
   integrateProduct(input: IntegrateProductInput): Promise<ImageResult>;
   generateProp(input: GeneratePropInput): Promise<ImageResult>;
+  /** Cut out an uploaded product photo → transparent PNG. */
+  removeBackground(input: { image: string }): Promise<ImageResult>;
 
   // --- Stubbed until later milestones (SPEC §14) ---
   refineVariant(input: unknown): Promise<ImageResult>;

@@ -78,6 +78,7 @@
           <h2>Layers</h2>
           <div id="layers" class="layers"></div>
           <label>Individual Shadow Length <span id="shadowLenVal" class="val">1.0</span><input type="range" id="shadowLen" min="0" max="10" step="0.05" value="1" disabled /></label>
+          <label>Individual Layer Exposure <span id="layerExpVal" class="val">1.00</span><input type="range" id="layerExp" min="0.3" max="1.7" step="0.01" value="1" disabled /></label>
         </section>
 
         <section class="collapsible">
@@ -95,6 +96,7 @@
               <label>Shadows <span id="shadowsVal" class="val">1.00</span><input type="range" id="shadows" min="0" max="2" step="0.01" value="1" /></label>
             </div>
           </div>
+          <label>Global Shadow Length <span id="elevationVal" class="val">1.0</span><input type="range" id="elevation" min="0.2" max="3" step="0.05" value="1" title="Light elevation: higher = lower light source = longer shadows for the whole scene" /></label>
           <label class="filebtn">Lighting reference (optional)<input type="file" id="lightRefFile" accept="image/*" hidden /></label>
           <div id="lightRefInfo" class="ref-info"></div>
         </section>
@@ -142,6 +144,7 @@
 
         <section>
           <h2>Output</h2>
+          <textarea id="finalNotes" class="prompt-box" rows="2" placeholder="Optional final instructions for the render (appended to the prompt)…"></textarea>
           <button id="renderFinal" class="primary">Render Final (nano-banana)</button>
           <button id="exportPsd">Export PSD</button>
           <div id="status">Upload a product and a background to begin.</div>

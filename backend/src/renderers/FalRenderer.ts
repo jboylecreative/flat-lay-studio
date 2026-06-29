@@ -184,7 +184,7 @@ export class FalRenderer implements Renderer {
       "layout, object positions, or any product's identity.";
     const tail =
       (input.gobo ? ` ${input.gobo}` : "") +
-      (input.prompt ? ` Scene intent: ${input.prompt}` : "") +
+      (input.prompt ? ` Additional instructions (follow these): ${input.prompt}` : "") +
       " Output the full composed scene.";
 
     const prompt =
@@ -303,6 +303,19 @@ export class FalRenderer implements Renderer {
     // Remove background → transparent PNG. birefnet returns a single `image`.
     const cut = await fal.subscribe(BG_REMOVAL_MODEL, {
       input: { image_url: genUrl, output_format: "png" },
+    });
+    const cutUrl = (cut as any)?.data?.image?.url;
+    if (!cutUrl) {
+      throw new Error("background removal returned no image");
+    }
+    return { imageBase64: await toBase64({ url: cutUrl }) };
+  }
+
+  // Cut out an uploaded product photo → transparent PNG (so users can drop in any photo,
+  // not just a pre-cut image). Reuses birefnet, the same model used for prop cutouts.
+  async removeBackground(input: { image: string }): Promise<ImageResult> {
+    const cut = await fal.subscribe(BG_REMOVAL_MODEL, {
+      input: { image_url: input.image, output_format: "png" },
     });
     const cutUrl = (cut as any)?.data?.image?.url;
     if (!cutUrl) {

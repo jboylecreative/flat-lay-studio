@@ -221,6 +221,7 @@ export interface LayerInfo {
   visible: boolean;
   selected: boolean;
   shadowDist: number;
+  exposure: number;
 }
 
 /** Persisted form of a layer (transform + source image) for project save/restore. */
@@ -235,6 +236,7 @@ export interface SerializedLayer {
   rotation: number;
   srcUrl: string;
   shadowDist?: number;
+  exposure?: number;
 }
 
 interface Layer {
@@ -248,6 +250,7 @@ interface Layer {
   seq: number; // creation order (for upload-order reference prioritization)
   srcUrl?: string; // original uploaded/generated image (the fidelity reference)
   shadowDist: number; // per-layer shadow length/offset (1 = default)
+  exposure: number; // per-layer exposure multiplier on top of the global exposure (1 = neutral)
 }
 
 type Action =
@@ -292,6 +295,7 @@ export class Scene {
   private highlightV = 0.55;
   private shadowV = 1.0;
   private exposureV = 1.0;
+  private shadowElevation = 1.0; // global light-height multiplier on shadow length (1 = neutral)
   // Gel color overlay (world-space gradient over the whole scene).
   private gelSprite?: Sprite;
   private gelHi: [number, number, number] = [1, 1, 1];
@@ -656,6 +660,7 @@ export class Scene {
       seq,
       srcUrl,
       shadowDist: 1,
+      exposure: 1,
     };
     sprite.on("pointerdown", (e: FederatedPointerEvent) => this.onLayerDown(layer, e));
 
@@ -778,6 +783,7 @@ export class Scene {
       rotation: l.sprite.rotation,
       srcUrl: l.srcUrl ?? "",
       shadowDist: l.shadowDist,
+      exposure: l.exposure,
     }));
   }
 
@@ -803,6 +809,8 @@ export class Scene {
       const layer = this.makeLayer(s.kind, s.name, tex, s.kind !== "background", s.srcUrl);
       layer.visible = s.visible;
       layer.shadowDist = s.shadowDist ?? 1;
+      layer.exposure = s.exposure ?? 1;
+      this.applyExposure(layer);
       layer.sprite.position.set(s.x, s.y);
       layer.sprite.scale.set(s.scaleX, s.scaleY);
       layer.sprite.rotation = s.rotation;
@@ -842,6 +850,7 @@ export class Scene {
         visible: l.visible,
         selected: l.id === this.selectedId,
         shadowDist: l.shadowDist,
+        exposure: l.exposure,
       }));
   }
 
@@ -934,21 +943,35 @@ export class Scene {
   // ---- Lighting (drives every layer's grade) ----
 
   private syncShadows() {
+    // Shadows extend AWAY from the light, pinned at the object's light-side edge, and lengthen
+    // (rather than translate) as the light lowers. Length = global elevation × per-layer length.
+    const [lx, ly] = this.lightDir;
+    const mag = Math.hypot(lx, ly) || 1;
+    const ax = -lx / mag;
+    const ay = -ly / mag; // unit "away from light" — the direction the shadow stretches
+    const angle = Math.atan2(ay, ax); // sprite local +X aligns with this
     for (const l of this.layers) {
       const sh = l.shadow;
       if (!sh) continue;
       const s = l.sprite;
-      // Soft contact shadow: the product's silhouette, slightly larger, nudged a little in
-      // the away-from-light direction and softened — a flat-lay shadow hugging the object.
-      sh.anchor.set(0.5);
       const w = s.texture.width * Math.abs(s.scale.x);
       const h = s.texture.height * Math.abs(s.scale.y);
-      const k = 1.05 + (l.shadowDist - 1) * 0.05; // slightly larger for taller objects
-      sh.scale.set(s.scale.x * k, s.scale.y * k);
-      sh.rotation = s.rotation;
-      const off = Math.max(w, h) * 0.05 * l.shadowDist; // modest offset opposite the light
-      sh.position.set(s.x - this.lightDir[0] * off, s.y - this.lightDir[1] * off);
+      const foot = Math.max(w, h); // object footprint reference
+      const L = this.shadowElevation * l.shadowDist; // 1 = neutral; higher = lower light = longer
+      const len = foot * (0.5 + 0.6 * L); // length grows with L (≈1.1× foot at neutral)
+      const wid = foot * 0.9; // perpendicular width stays ~object footprint
+      // Pin the near edge ~at the object (anchor toward the light side) and extend away from it.
+      sh.rotation = angle;
+      sh.anchor.set(0.18, 0.5);
+      sh.scale.set(len / sh.texture.width, wid / sh.texture.height);
+      sh.position.set(s.x, s.y);
     }
+  }
+
+  setShadowElevation(v: number) {
+    this.shadowElevation = v;
+    this.syncShadows();
+    this.onChange?.();
   }
 
   /** Apply the current preset's shadow character (softness → blur, opacity → alpha) to a
@@ -987,7 +1010,18 @@ export class Scene {
   }
   setExposure(v: number) {
     this.exposureV = v;
-    for (const l of this.layers) l.grade.setExposure(v);
+    for (const l of this.layers) this.applyExposure(l);
+  }
+  /** Effective grade exposure = global exposure × this layer's per-layer multiplier. */
+  private applyExposure(l: Layer) {
+    l.grade.setExposure(this.exposureV * l.exposure);
+  }
+  setLayerExposure(id: string, v: number) {
+    const l = this.layers.find((x) => x.id === id);
+    if (!l) return;
+    l.exposure = v;
+    this.applyExposure(l);
+    this.onChange?.();
   }
   /** Color gel as a world-space gradient overlay (aspect-correct: both colors always
    *  present). angle/mix control the gradient direction and transition position. */
@@ -1112,7 +1146,7 @@ export class Scene {
     // Temporarily bias exposure for the exported reference only, then restore.
     if (exposureOffset !== 0) {
       const e = Math.max(0, this.exposureV + exposureOffset);
-      for (const l of this.layers) l.grade.setExposure(e);
+      for (const l of this.layers) l.grade.setExposure(e * l.exposure); // keep per-layer offset
     }
 
     const rt = RenderTexture.create({ width: this.width, height: this.height, resolution: resolutionScale });
@@ -1122,7 +1156,7 @@ export class Scene {
     rt.destroy(true);
 
     if (exposureOffset !== 0) {
-      for (const l of this.layers) l.grade.setExposure(this.exposureV); // restore on-screen exposure
+      for (const l of this.layers) this.applyExposure(l); // restore on-screen exposure
     }
     this.world.scale.set(sx, sy);
     this.world.position.set(px, py);

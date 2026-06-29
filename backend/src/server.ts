@@ -84,6 +84,25 @@ app.post<{ Body: GeneratePropBody }>("/generateProp", async (req, reply) => {
   }
 });
 
+interface RemoveBackgroundBody {
+  image?: string;
+}
+
+// Cut out an uploaded product photo → transparent PNG (so any photo can be dropped in).
+app.post<{ Body: RemoveBackgroundBody }>("/removeBackground", async (req, reply) => {
+  const { image } = req.body ?? {};
+  if (!image) {
+    return reply.code(400).send({ error: "image is required" });
+  }
+  try {
+    const result = await router.forTask("background_removal").removeBackground({ image });
+    return { imageBase64: result.imageBase64 };
+  } catch (err) {
+    req.log.error(err);
+    return reply.code(502).send({ error: falErrorMessage(err) });
+  }
+});
+
 interface IntegrateProductBody {
   composite?: string;
   references?: { url: string; label?: string }[];

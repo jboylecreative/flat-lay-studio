@@ -9,7 +9,8 @@ export type Task =
   | "scene_preview"
   | "final_bake"
   | "product_integration"
-  | "detail_reconciliation";
+  | "detail_reconciliation"
+  | "background_removal";
 
 export class RendererRouter {
   constructor(private readonly defaultRenderer: Renderer) {}

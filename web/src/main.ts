@@ -1,6 +1,6 @@
 import { Scene, type GoboState } from "./scene";
 import { LIGHTING_PRESETS, GEL_PRESETS, presetTone, lightingBakeInstruction, type LightingPreset, type GelPreset } from "./lighting";
-import { generateBackground, generateProp, integrateProduct } from "./api";
+import { generateBackground, generateProp, integrateProduct, removeBackground } from "./api";
 import { initGallery, type GalleryHandle } from "./gallery";
 import {
   listProjects,
@@ -66,6 +66,7 @@ async function saveCurrentProject() {
     angle: currentLightAngle,
     isPrompt: lightingIsPrompt,
     promptText: lightingPromptText,
+    elevation: parseFloat(($("elevation") as HTMLInputElement).value),
   };
   currentProject.gel = {
     hi: currentGel.hi,
@@ -245,16 +246,30 @@ lightPromptBox.addEventListener("input", () => {
 /** The lighting instruction sent to the final bake — the user's prompt when in custom mode,
  *  otherwise the selected preset's researched description + derived direction. */
 function lightingInstruction(): string {
-  if (lightingIsPrompt && lightingPromptText.trim()) {
-    return (
-      `${lightingPromptText.trim()} Make every product and prop shadow fall in one consistent ` +
-      `direction, matching the rough shadows already visible in the first (layout) image.`
-    );
-  }
-  // Use the LIVE light direction (the dial may have rotated it off the preset default), so the
-  // bake's shadow angle matches what the user set in the UI — not the preset's hardcoded vector.
-  const dir: [number, number] = [Math.cos(currentLightAngle), Math.sin(currentLightAngle)];
-  return lightingBakeInstruction(currentLighting, dir);
+  const base = (() => {
+    if (lightingIsPrompt && lightingPromptText.trim()) {
+      return (
+        `${lightingPromptText.trim()} Make every product and prop shadow fall in one consistent ` +
+        `direction, matching the rough shadows already visible in the first (layout) image.`
+      );
+    }
+    // Use the LIVE light direction (the dial may have rotated it off the preset default), so the
+    // bake's shadow angle matches what the user set in the UI — not the preset's hardcoded vector.
+    const dir: [number, number] = [Math.cos(currentLightAngle), Math.sin(currentLightAngle)];
+    return lightingBakeInstruction(currentLighting, dir);
+  })();
+  return base + shadowLengthPhrase();
+}
+
+// Global shadow-length / light-height phrase derived from the Light Elevation slider, so the bake's
+// shadow length matches the working canvas (higher value = lower light = longer shadows).
+function shadowLengthPhrase(): string {
+  const v = parseFloat(($("elevation") as HTMLInputElement).value);
+  if (v >= 2.0) return " The light is LOW: cast long, far-reaching shadows that stretch well past each object.";
+  if (v >= 1.4) return " The light is fairly low: cast noticeably long shadows.";
+  if (v <= 0.5) return " The light is HIGH overhead: keep shadows short and tight beneath each object.";
+  if (v <= 0.8) return " The light is fairly high: keep shadows fairly short.";
+  return " Cast shadows of natural, moderate length.";
 }
 const lightingLabel = () => (lightingIsPrompt ? "Custom lighting" : currentLighting.label);
 
@@ -274,6 +289,7 @@ function wireSlider(id: string, apply: (v: number) => void) {
 wireSlider("highlights", (v) => scene.setHighlights(v));
 wireSlider("shadows", (v) => scene.setShadows(v));
 wireSlider("exposure", (v) => scene.setExposure(v));
+wireSlider("elevation", (v) => scene.setShadowElevation(v)); // global shadow length / light height
 
 // --- Color / Gel: duotone tint tiles + a custom color, applied over the scene ---
 type RGB = [number, number, number];
@@ -535,12 +551,16 @@ function renderLayers() {
   const sel = layers.find((l) => l.selected);
   const editable = !!sel && sel.kind !== "background";
   shadowLenInput.disabled = !editable;
+  layerExpInput.disabled = !editable;
   if (editable && sel) {
     shadowLenInput.value = String(sel.shadowDist);
     $("shadowLenVal").textContent = sel.shadowDist.toFixed(1);
+    layerExpInput.value = String(sel.exposure);
+    $("layerExpVal").textContent = sel.exposure.toFixed(2);
   }
 }
 const shadowLenInput = $("shadowLen") as HTMLInputElement;
+const layerExpInput = $("layerExp") as HTMLInputElement;
 const selectedId = () => scene.getLayers().find((l) => l.selected)?.id;
 shadowLenInput.addEventListener("input", () => {
   const id = selectedId();
@@ -548,6 +568,13 @@ shadowLenInput.addEventListener("input", () => {
   const v = parseFloat(shadowLenInput.value);
   $("shadowLenVal").textContent = v.toFixed(1);
   scene.setLayerShadowDist(id, v); // fires onChange → autosave
+});
+layerExpInput.addEventListener("input", () => {
+  const id = selectedId();
+  if (!id) return;
+  const v = parseFloat(layerExpInput.value);
+  $("layerExpVal").textContent = v.toFixed(2);
+  scene.setLayerExposure(id, v); // fires onChange → autosave
 });
 function reorderLayers(fromId: string, toId: string) {
   const order = scene.getLayers().map((l) => l.id); // top-first
@@ -562,14 +589,48 @@ renderLayers();
 
 const baseName = (f: File) => f.name.replace(/\.[^./\\]+$/, "") || f.name;
 
+// Does the image already have a meaningful transparent background? Sample the alpha channel;
+// if a notable fraction of pixels are transparent, treat it as an existing cutout.
+async function hasTransparency(dataUrl: string): Promise<boolean> {
+  const img = new Image();
+  img.src = dataUrl;
+  await img.decode();
+  const c = document.createElement("canvas");
+  const max = 256; // downscale for a quick sample
+  const scale = Math.min(1, max / Math.max(img.width, img.height));
+  c.width = Math.max(1, Math.round(img.width * scale));
+  c.height = Math.max(1, Math.round(img.height * scale));
+  const ctx = c.getContext("2d")!;
+  ctx.drawImage(img, 0, 0, c.width, c.height);
+  const { data } = ctx.getImageData(0, 0, c.width, c.height);
+  let transparent = 0;
+  const total = c.width * c.height;
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 200) transparent++;
+  return transparent / total > 0.05; // >5% transparent → already a cutout
+}
+
 // --- Product upload (multiple allowed; named after the file) ---
+// Accepts any product photo: opaque photos are auto-cut-out (transparent bg); files that already
+// have transparency are used as-is.
 ($("productFile") as HTMLInputElement).addEventListener("change", async (e) => {
   const input = e.target as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
-  await scene.addProduct(await fileToDataURL(file), baseName(file));
-  setStatus("Product placed. Drag to move; corner handles scale, top handle rotates.");
   input.value = ""; // allow re-uploading the same file / another product
+  setBusy(true);
+  try {
+    let url = await fileToDataURL(file);
+    if (!(await hasTransparency(url))) {
+      setStatus("Removing background…");
+      url = await removeBackground(url);
+    }
+    await scene.addProduct(url, baseName(file));
+    setStatus("Product placed. Drag to move; corner handles scale, top handle rotates.");
+  } catch (err) {
+    setStatus((err as Error).message, true);
+  } finally {
+    setBusy(false);
+  }
 });
 
 // --- Upload a finished prop image directly as a transparent prop layer ---
@@ -645,6 +706,7 @@ $("renderFinal").addEventListener("click", async () => {
     // === DEBUG (temporary — delete this block to remove): surface the exact composite sent. ===
     await gallery?.add("final", composite, `⚠ SENT REF — ${lightingLabel()}`);
     // === end DEBUG ===
+    const finalNotes = ($("finalNotes") as HTMLTextAreaElement).value.trim() || undefined;
     const finalUrl = await integrateProduct(
       composite,
       [], // single-reference experiment: no per-element references
@@ -652,7 +714,8 @@ $("renderFinal").addEventListener("click", async () => {
       lightingInstruction(),
       lightingRefUri ?? undefined,
       resolution,
-      goboDescription()
+      goboDescription(),
+      finalNotes // optional user instructions → appended to the master prompt
     );
     await gallery?.add("final", finalUrl, lightingLabel(), true); // open in lightbox
     setStatus("Final rendered — saved to the gallery (strip below / ⊞ Gallery).");
@@ -760,6 +823,11 @@ async function openProjectObject(p: Project) {
   currentLightAngle = p.lighting.angle;
   scene.setLightAngle(p.lighting.angle);
   placeDialHandle(p.lighting.angle);
+  // Global shadow length / light elevation.
+  const elev = p.lighting.elevation ?? 1;
+  ($("elevation") as HTMLInputElement).value = String(elev);
+  $("elevationVal").textContent = elev.toFixed(2);
+  scene.setShadowElevation(elev);
   // Custom (prompt-based) lighting overrides the preset tile selection when saved.
   lightingPromptText = p.lighting.promptText ?? "";
   lightPromptBox.value = lightingPromptText;

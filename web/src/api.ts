@@ -55,12 +55,25 @@ export async function integrateProduct(
   lighting?: string,
   lightingRef?: string,
   resolution?: string,
-  gobo?: string
+  gobo?: string,
+  prompt?: string
 ): Promise<string> {
   const res = await fetch(`${BACKEND}/integrateProduct`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ composite, references, size, lighting, lightingRef, resolution, gobo }),
+    body: JSON.stringify({ composite, references, size, lighting, lightingRef, resolution, gobo, prompt }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
+  const { imageBase64 } = await res.json();
+  return `data:image/png;base64,${imageBase64}`;
+}
+
+/** Cut out an uploaded product photo → transparent PNG data URI. */
+export async function removeBackground(image: string): Promise<string> {
+  const res = await fetch(`${BACKEND}/removeBackground`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ image }),
   });
   if (!res.ok) throw new Error(await errorMessage(res));
   const { imageBase64 } = await res.json();
