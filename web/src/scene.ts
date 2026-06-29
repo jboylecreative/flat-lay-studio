@@ -1098,7 +1098,7 @@ export class Scene {
   /** Render the flat composite. `exposureOffset` (default 0) is a HIDDEN adjustment applied to
    *  the exported image only — used to nudge the brightness of the reference sent to the final
    *  bake without changing the on-screen working canvas. Same units as the exposure slider. */
-  async getCompositeDataURL(exposureOffset = 0): Promise<string> {
+  async getCompositeDataURL(exposureOffset = 0, resolutionScale = 1): Promise<string> {
     const sx = this.world.scale.x;
     const sy = this.world.scale.y;
     const px = this.world.x;
@@ -1115,10 +1115,10 @@ export class Scene {
       for (const l of this.layers) l.grade.setExposure(e);
     }
 
-    const rt = RenderTexture.create({ width: this.width, height: this.height, resolution: 1 });
+    const rt = RenderTexture.create({ width: this.width, height: this.height, resolution: resolutionScale });
     this.app.renderer.render(this.world, { renderTexture: rt });
     const canvas = this.app.renderer.extract.canvas(rt) as HTMLCanvasElement;
-    const url = canvas.toDataURL("image/jpeg", 0.9);
+    const url = canvas.toDataURL("image/jpeg", 0.95);
     rt.destroy(true);
 
     if (exposureOffset !== 0) {

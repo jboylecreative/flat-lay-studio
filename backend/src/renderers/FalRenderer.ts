@@ -156,60 +156,15 @@ export class FalRenderer implements Renderer {
         "."
       : "";
 
-    const prompt =
-      // TASK — frame the whole job: preserve composition, relight & re-render the entire scene.
-      "TASK: Act as a professional product photographer. Turn the FIRST image (a rough layout mockup) " +
-      "into ONE cohesive, extremely photorealistic photograph. Keep its COMPOSITION exactly — what is " +
-      "where — but RELIGHT AND RE-RENDER THE ENTIRE SCENE (background, surface, product, and props " +
-      "together) under the single lighting setup described below, with photoreal shadows, highlights, " +
-      "reflections, and exposure. The other images are flat-lit references included ONLY to preserve " +
-      "product/prop design fidelity; relight them to match the scene. " +
-      // LIGHT & SHADOW ANGLE — the single most important requirement.
+    // Shared blocks used by both the single-image and multi-reference prompts.
+    const angle =
       "LIGHT & SHADOW ANGLE (TOP PRIORITY): " +
       (input.lighting ? `${input.lighting} ` : "") +
       "Relight the product and every prop with this one consistent lighting setup, and make EVERY shadow " +
       "fall at exactly this angle and direction, matching the angle of the shadows already in the layout " +
       "image. Getting this shadow angle right — same direction for every object — is the single most " +
-      "important requirement of this task. " +
-      // PLACEMENT — the composite is the source of truth for GEOMETRY ONLY, not tone.
-      "PLACEMENT (geometry only): Use the FIRST image ONLY as a layout map. Reproduce the exact " +
-      "position, size, rotation, and number of every element, the background content, and the " +
-      "DIRECTION each shadow falls, exactly as arranged. Do NOT add, remove, move, resize, duplicate, " +
-      "or rearrange anything, and do not introduce any new objects. Treat the first image as a rough, " +
-      "possibly mis-exposed sketch of the LAYOUT ONLY: do NOT copy its brightness, exposure, color " +
-      "grade, contrast, or white balance. " +
-      // FIDELITY — references fix IDENTITY only (design + base colors), NOT their lit look.
-      "FIDELITY (identity only): The remaining images are flat-lit close-up references of items already " +
-      "present in the layout. Use them ONLY to preserve each item's IDENTITY — its shape, proportions, " +
-      "the layout of its markings, logo, label, text, artwork, and its base/local (material) colors. " +
-      "Reproduce every product's label, text, lettering, logo, graphics, and packaging design " +
-      "character-for-character, exactly as in its reference: do NOT add, remove, redraw, restyle, " +
-      "translate, paraphrase, or invent any text, words, logos, icons, or design elements, and do not " +
-      "change fonts, spelling, layout, or the base colors of the artwork. " +
-      // RE-LIGHT THE REFERENCES — the key instruction: discard the reference's lighting/tone.
-      "RE-LIGHT THE REFERENCES — do NOT copy how they look: those reference images are lit FLAT and " +
-      "NEUTRAL only for clarity. Their lighting, exposure, brightness, shading, highlights, gloss/" +
-      "reflections, contrast, and white balance are NOT representative of this scene and MUST be " +
-      "discarded. Re-light every product and prop ENTIRELY according to the scene lighting described " +
-      "above, so each looks genuinely photographed under that light — its brightness, shadows, " +
-      "highlights, reflections, and color temperature all change to match the scene. Reinterpret each " +
-      "reference THROUGH the scene light; never reproduce its flat reference appearance. The design and " +
-      "base colors stay identical; only how they appear under light changes." +
-      elements +
-      // LIGHTING DETAIL — character + per-element exposure (the angle is stated up top).
-      " LIGHTING & SHADOWS: Give every item shadows and highlights with the same edge hardness (crisp " +
-      "vs. soft), length, and color described above, so nothing looks pasted in. As needed for a " +
-      "believable composite, also adjust each individual element's OVERALL EXPOSURE " +
-      "and brightness — not just its highlights and shadows — to sit correctly in the scene: darken an " +
-      "element that was generated too bright (or lighten one too dark) so its tonal level matches the " +
-      "surface and surrounding light. This applies to the product and every prop. Adjusting exposure " +
-      "must not change an item's identity — keep its logo, label, text, shape, artwork, and base colors " +
-      "intact; only its lit appearance (brightness, shading, highlights, reflections, and color " +
-      "temperature) should change. Relight the background and surface as part of this one cohesive " +
-      "scene as well — preserve their content, material, texture, and base colors, but let their " +
-      "lighting, shadows, and color temperature harmonize with the rest of the scene, so the background " +
-      "never looks like a separate, differently-lit layer. " +
-      // RENDER QUALITY — treat the draft as a mockup to ELEVATE, not a look to mimic.
+      "important requirement of this task. ";
+    const renderQuality =
       "RENDER QUALITY: Treat the first image as a rough first-draft mockup that fixes only LAYOUT and " +
       "POSITION, NOT a look to copy. Your job is to ELEVATE it into a polished, EXTREMELY PHOTOREALISTIC, " +
       "high-end product photograph — true-to-life materials, reflections, micro-texture, depth, and " +
@@ -221,10 +176,75 @@ export class FalRenderer implements Renderer {
       "exposure — one unified scene with shared lighting, consistent shadows, focus, depth of field, " +
       "grain, and color across every element — and must NEVER look like a cut-and-paste composite, " +
       "collage, or pasted-on cutouts. Elevate ONLY the lighting, tone, and realism — do NOT change the " +
-      "layout, object positions, or any product's identity." +
+      "layout, object positions, or any product's identity.";
+    const tail =
       (input.gobo ? ` ${input.gobo}` : "") +
       (input.prompt ? ` Scene intent: ${input.prompt}` : "") +
       " Output the full composed scene.";
+
+    const prompt =
+      refs.length === 0
+        ? // SINGLE-IMAGE RELIGHT (experiment): the composite is the only image and carries all fidelity.
+          "TASK: Act as a professional product photographer. You are given ONE image: a rough flat-lay " +
+          "layout/composition mockup. Keep its COMPOSITION exactly — every element's position, size, " +
+          "rotation, and count — and preserve every product's and prop's design, text, lettering, logos, " +
+          "artwork, shape, proportions, and base colors EXACTLY as shown. Do NOT add, remove, move, " +
+          "resize, duplicate, rearrange, redraw, restyle, translate, or invent anything, and do not change " +
+          "any text, fonts, spelling, layout, or artwork. " +
+          angle +
+          "RELIGHT THE WHOLE SCENE: the image's current lighting is flat and provisional — replace it " +
+          "ENTIRELY. Re-light and re-render the entire scene (background, surface, product, and props " +
+          "together) under the lighting above, with photoreal shadows, highlights, reflections, exposure, " +
+          "and the specified white balance, so it looks genuinely photographed in-camera. Every element " +
+          "must share one consistent light, shadow direction, color temperature, and exposure; the " +
+          "background must be relit to match (never a separate, differently-lit layer). Only the lighting, " +
+          "tone, and realism change — never the composition or any product's identity. " +
+          renderQuality +
+          tail
+        : // MULTI-REFERENCE (baseline behavior; preserved so `main` still works if merged).
+          "TASK: Act as a professional product photographer. Turn the FIRST image (a rough layout mockup) " +
+          "into ONE cohesive, extremely photorealistic photograph. Keep its COMPOSITION exactly — what is " +
+          "where — but RELIGHT AND RE-RENDER THE ENTIRE SCENE (background, surface, product, and props " +
+          "together) under the single lighting setup described below, with photoreal shadows, highlights, " +
+          "reflections, and exposure. The other images are flat-lit references included ONLY to preserve " +
+          "product/prop design fidelity; relight them to match the scene. " +
+          angle +
+          "PLACEMENT (geometry only): Use the FIRST image ONLY as a layout map. Reproduce the exact " +
+          "position, size, rotation, and number of every element, the background content, and the " +
+          "DIRECTION each shadow falls, exactly as arranged. Do NOT add, remove, move, resize, duplicate, " +
+          "or rearrange anything, and do not introduce any new objects. Treat the first image as a rough, " +
+          "possibly mis-exposed sketch of the LAYOUT ONLY: do NOT copy its brightness, exposure, color " +
+          "grade, contrast, or white balance. " +
+          "FIDELITY (identity only): The remaining images are flat-lit close-up references of items already " +
+          "present in the layout. Use them ONLY to preserve each item's IDENTITY — its shape, proportions, " +
+          "the layout of its markings, logo, label, text, artwork, and its base/local (material) colors. " +
+          "Reproduce every product's label, text, lettering, logo, graphics, and packaging design " +
+          "character-for-character, exactly as in its reference: do NOT add, remove, redraw, restyle, " +
+          "translate, paraphrase, or invent any text, words, logos, icons, or design elements, and do not " +
+          "change fonts, spelling, layout, or the base colors of the artwork. " +
+          "RE-LIGHT THE REFERENCES — do NOT copy how they look: those reference images are lit FLAT and " +
+          "NEUTRAL only for clarity. Their lighting, exposure, brightness, shading, highlights, gloss/" +
+          "reflections, contrast, and white balance are NOT representative of this scene and MUST be " +
+          "discarded. Re-light every product and prop ENTIRELY according to the scene lighting described " +
+          "above, so each looks genuinely photographed under that light — its brightness, shadows, " +
+          "highlights, reflections, and color temperature all change to match the scene. Reinterpret each " +
+          "reference THROUGH the scene light; never reproduce its flat reference appearance. The design and " +
+          "base colors stay identical; only how they appear under light changes." +
+          elements +
+          " LIGHTING & SHADOWS: Give every item shadows and highlights with the same edge hardness (crisp " +
+          "vs. soft), length, and color described above, so nothing looks pasted in. As needed for a " +
+          "believable composite, also adjust each individual element's OVERALL EXPOSURE " +
+          "and brightness — not just its highlights and shadows — to sit correctly in the scene: darken an " +
+          "element that was generated too bright (or lighten one too dark) so its tonal level matches the " +
+          "surface and surrounding light. This applies to the product and every prop. Adjusting exposure " +
+          "must not change an item's identity — keep its logo, label, text, shape, artwork, and base colors " +
+          "intact; only its lit appearance (brightness, shading, highlights, reflections, and color " +
+          "temperature) should change. Relight the background and surface as part of this one cohesive " +
+          "scene as well — preserve their content, material, texture, and base colors, but let their " +
+          "lighting, shadows, and color temperature harmonize with the rest of the scene, so the background " +
+          "never looks like a separate, differently-lit layer. " +
+          renderQuality +
+          tail;
 
     const imageUrls = [
       input.composite,

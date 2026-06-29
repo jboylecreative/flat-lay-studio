@@ -1,5 +1,5 @@
 import { Scene, type GoboState } from "./scene";
-import { LIGHTING_PRESETS, GEL_PRESETS, presetTone, lightingBakeInstruction, BAKE_EXPOSURE_OFFSET, type LightingPreset, type GelPreset } from "./lighting";
+import { LIGHTING_PRESETS, GEL_PRESETS, presetTone, lightingBakeInstruction, type LightingPreset, type GelPreset } from "./lighting";
 import { generateBackground, generateProp, integrateProduct } from "./api";
 import { initGallery, type GalleryHandle } from "./gallery";
 import {
@@ -633,20 +633,21 @@ $("addProp").addEventListener("click", async () => {
 
 // --- Render Final (polished nano-banana bake) ---
 $("renderFinal").addEventListener("click", async () => {
-  const references = scene.getReferenceImages(); // products then props, in upload order
-  if (references.length === 0) return setStatus("Add a product first.", true);
+  // EXPERIMENT (single-reference relight): require placed content, but send ONLY the composite
+  // (no per-element references), no exposure offset, and at high resolution. The composite is the
+  // sole fidelity source, so nano-banana relights it from scratch.
+  if (scene.getReferenceImages().length === 0) return setStatus("Add a product first.", true);
   setBusy(true);
-  setStatus("Rendering final… (nano-banana; product-faithful)");
+  setStatus("Rendering final… (nano-banana; single-reference relight)");
   try {
-    // Hidden exposure bias on the reference sent to the bake (per-preset override or default).
-    const composite = await scene.getCompositeDataURL(currentLighting.bakeExposure ?? BAKE_EXPOSURE_OFFSET);
-    // === DEBUG (temporary — delete this block to remove): surface the exact reference image
-    // sent to nano-banana in the strip, alongside the output, to inspect the exposure offset. ===
+    // High-res composite (2×), honest exposure (no offset) — it carries all fidelity.
+    const composite = await scene.getCompositeDataURL(0, 2);
+    // === DEBUG (temporary — delete this block to remove): surface the exact composite sent. ===
     await gallery?.add("final", composite, `⚠ SENT REF — ${lightingLabel()}`);
     // === end DEBUG ===
     const finalUrl = await integrateProduct(
       composite,
-      references,
+      [], // single-reference experiment: no per-element references
       doc,
       lightingInstruction(),
       lightingRefUri ?? undefined,

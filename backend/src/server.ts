@@ -98,13 +98,13 @@ interface IntegrateProductBody {
 // M4 (first cut): relight/integrate the placed products into the scene (SPEC §3).
 app.post<{ Body: IntegrateProductBody }>("/integrateProduct", async (req, reply) => {
   const { composite, references, prompt, size, lighting, lightingRef, resolution, gobo } = req.body ?? {};
-  if (!composite || !references || references.length === 0) {
-    return reply.code(400).send({ error: "composite and at least one reference are required" });
+  if (!composite) {
+    return reply.code(400).send({ error: "composite is required" });
   }
   try {
     const result = await router
       .forTask("product_integration")
-      .integrateProduct({ composite, references, prompt, size, lighting, lightingRef, resolution, gobo });
+      .integrateProduct({ composite, references: references ?? [], prompt, size, lighting, lightingRef, resolution, gobo });
     return { imageBase64: result.imageBase64 };
   } catch (err) {
     req.log.error(err);
