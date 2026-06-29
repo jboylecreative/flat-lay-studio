@@ -640,8 +640,8 @@ $("renderFinal").addEventListener("click", async () => {
   setBusy(true);
   setStatus("Rendering final… (nano-banana; single-reference relight)");
   try {
-    // High-res composite (2×), honest exposure (no offset) — it carries all fidelity.
-    const composite = await scene.getCompositeDataURL(0, 2);
+    // High-res composite (3×), honest exposure (no offset) — it carries all fidelity.
+    const composite = await scene.getCompositeDataURL(0, 3);
     // === DEBUG (temporary — delete this block to remove): surface the exact composite sent. ===
     await gallery?.add("final", composite, `⚠ SENT REF — ${lightingLabel()}`);
     // === end DEBUG ===

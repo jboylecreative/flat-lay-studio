@@ -91,13 +91,6 @@ export const LIGHTING_PRESETS: LightingPreset[] = [
     swatch: "linear-gradient(160deg, #eef4fb, #c3d2e2)",
   },
   {
-    id: "overcast",
-    label: "Overcast",
-    prompt: "flat soft overcast daylight, even diffused illumination, minimal shadows, neutral tone",
-    light: { dir: [-0.7, -0.7], intensity: 0.12, warmth: -0.03, contrast: 0.95, shadow: { softness: 0.95, opacity: 0.15 } },
-    swatch: "linear-gradient(180deg, #dcdcdc, #c4c6c8)",
-  },
-  {
     id: "spotlight",
     label: "Spotlight",
     prompt: "focused overhead spotlight, bright center falling off to darker edges, dramatic vignette",
@@ -135,20 +128,19 @@ export const LIGHTING_PRESETS: LightingPreset[] = [
     swatch: "linear-gradient(135deg, #ffce8a, #8a4a1e)",
   },
   {
-    id: "blue-hour",
-    label: "Blue Hour",
-    prompt: "cool blue-hour twilight, soft dim bluish light, calm muted tones",
-    light: { dir: [-0.7, -0.7], intensity: 0.25, warmth: -0.3, contrast: 1.0, shadow: { softness: 0.80, opacity: 0.20 } },
-    bakeExposure: -0.8,
-    swatch: "linear-gradient(160deg, #b9c6dd, #4f5f7a)",
-  },
-  {
     id: "noir",
     label: "Noir",
     prompt: "high-contrast dramatic noir lighting, deep blacks, hard directional light",
     light: { dir: [-0.9, -0.3], intensity: 0.65, warmth: -0.08, contrast: 1.55, shadow: { softness: 0.10, opacity: 0.55 } },
     bakeExposure: -0.8,
     swatch: "linear-gradient(120deg, #c9c9c9 8%, #111)",
+  },
+  {
+    id: "tropical",
+    label: "Tropical Sun",
+    prompt: "bright harsh tropical sunlight, vivid warm tones, crisp strong shadows",
+    light: { dir: [-0.5, -0.8], intensity: 0.6, warmth: 0.3, contrast: 1.35, shadow: { softness: 0.15, opacity: 0.50 } },
+    swatch: "linear-gradient(135deg, #ffe27a, #e8923a)",
   },
   {
     id: "daylight",
@@ -164,14 +156,6 @@ export const LIGHTING_PRESETS: LightingPreset[] = [
     prompt: "warm amber ambient glow, soft enveloping warm light, gentle shadows",
     light: { dir: [-0.6, -0.7], intensity: 0.38, warmth: 0.5, contrast: 1.1, shadow: { softness: 0.80, opacity: 0.22 } },
     swatch: "linear-gradient(135deg, #ffd98f, #c77a2a)",
-  },
-  {
-    id: "high-key",
-    label: "High Key",
-    prompt: "very bright high-key lighting, near shadowless, light and clean, minimal contrast",
-    light: { dir: [-0.7, -0.7], intensity: 0.18, warmth: 0.06, contrast: 0.85, shadow: { softness: 0.95, opacity: 0.12 } },
-    bakeExposure: -0.8,
-    swatch: "linear-gradient(180deg, #ffffff, #f4f5f6)",
   },
   // --- Professional setups (researched) ---
   {
@@ -232,19 +216,17 @@ const PRESET_TONE: Record<string, [number, number, number]> = {
   moody: [0.5, 1.5, 0.81],
   "golden-hour": [0.6, 1.05, 0.91],
   "cool-morning": [0.55, 0.85, 1.0],
-  overcast: [0.4, 0.7, 1.5],
   spotlight: [0.7, 1.5, 0.7],
   "pastel-soft": [0.8, 0.55, 1.0],
   sunset: [0.55, 1.16, 0.89],
   softbox: [0.5, 0.8, 0.98],
   candlelight: [0.55, 1.65, 0.81],
-  "blue-hour": [0.45, 1.1, 0.92],
-  noir: [0.55, 1.6, 0.79],
+  noir: [0.24, 1.33, 0.81],
+  tropical: [0.5, 0.8, 0.83],
   daylight: [0.55, 1.0, 1.0],
-  "amber-glow": [0.6, 1.0, 1.0],
-  "high-key": [0.8, 0.4, 1.1],
+  "amber-glow": [0.65, 1.0, 0.9],
   "key-fill-45": [0.55, 0.6, 0.95],
-  raking: [0.6, 1.4, 0.81],
+  raking: [0.46, 1.0, 0.72],
   window: [0.55, 0.9, 1.03],
   "beauty-dish": [0.65, 0.99, 0.76],
   chiaroscuro: [0.29, 1.3, 0.89],
@@ -290,9 +272,6 @@ const PRESET_BAKE: Record<string, string> = {
   "cool-morning":
     "Cool early-morning daylight: soft, slightly crisp bluish light, gentle soft shadows, fresh and clean " +
     "with a calm cool-neutral cast.",
-  overcast:
-    "Flat overcast daylight: heavily diffused skylight from above, very soft and nearly shadowless, even " +
-    "low-contrast illumination, neutral and faintly cool.",
   spotlight:
     "Focused overhead spotlight: a bright concentrated pool on the subject falling off quickly to darker " +
     "edges with a dramatic vignette, a crisp central highlight and defined shadows beneath the subject — theatrical.",
@@ -308,21 +287,18 @@ const PRESET_BAKE: Record<string, string> = {
   candlelight:
     "Warm candlelight: a small, low, soft amber source that pools and falls quickly into warm shadow — cozy, " +
     "flickering and intimate, with a deep warm color temperature.",
-  "blue-hour":
-    "Cool blue-hour twilight: soft, dim, bluish ambient light with low contrast and calm muted tones — the " +
-    "quiet glow just after sunset.",
   noir:
     "High-contrast film-noir lighting: a HARD directional source, deep crushed blacks, bright defined " +
     "highlights and strong hard-edged shadows — stark and graphic.",
+  tropical:
+    "Bright harsh midday tropical sun: a strong high source, vivid warm saturated tones, and crisp HARD-edged " +
+    "shadows with quick falloff — brilliant and punchy.",
   daylight:
     "Balanced neutral daylight: natural even illumination, true-to-life color, moderate soft shadows — an " +
     "honest, realistic look.",
   "amber-glow":
     "Warm amber ambient glow: a soft enveloping warm light with no harsh source, gentle diffuse shadows, and " +
     "a cozy golden tone throughout.",
-  "high-key":
-    "Very bright high-key lighting: near-shadowless with abundant fill, light clean tones and minimal " +
-    "contrast — the bright, optimistic beauty/e-commerce white look.",
   "key-fill-45":
     "Classic 45-degree key with fill: a soft key roughly 45° to one side balanced by gentle fill opposite, " +
     "giving directional shadows of moderate, controlled depth — natural product lighting.",

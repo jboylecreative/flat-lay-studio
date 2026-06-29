@@ -163,7 +163,12 @@ export class FalRenderer implements Renderer {
       "Relight the product and every prop with this one consistent lighting setup, and make EVERY shadow " +
       "fall at exactly this angle and direction, matching the angle of the shadows already in the layout " +
       "image. Getting this shadow angle right — same direction for every object — is the single most " +
-      "important requirement of this task. ";
+      "important requirement of this task. IMPORTANT — RE-RENDER THE SHADOWS: the shadows currently in " +
+      "the image are ROUGH PLACEHOLDERS; use them ONLY as a guide to direction. Re-draw every shadow from " +
+      "scratch as a physically accurate, photorealistic cast/contact shadow for this light — correct " +
+      "softness or hardness, length, density, falloff, and grounding contact with the surface. Do NOT " +
+      "keep, trace, or merely darken the placeholder shadows; replace them entirely with new, realistic " +
+      "shadows that belong to the relit scene. ";
     const renderQuality =
       "RENDER QUALITY: Treat the first image as a rough first-draft mockup that fixes only LAYOUT and " +
       "POSITION, NOT a look to copy. Your job is to ELEVATE it into a polished, EXTREMELY PHOTOREALISTIC, " +
