@@ -295,7 +295,6 @@ export class Scene {
   private highlightV = 0.55;
   private shadowV = 1.0;
   private exposureV = 1.0;
-  private shadowElevation = 1.0; // global light-height multiplier on shadow length (1 = neutral)
   // Gel color overlay (world-space gradient over the whole scene).
   private gelSprite?: Sprite;
   private gelHi: [number, number, number] = [1, 1, 1];
@@ -943,35 +942,21 @@ export class Scene {
   // ---- Lighting (drives every layer's grade) ----
 
   private syncShadows() {
-    // Shadows extend AWAY from the light, pinned at the object's light-side edge, and lengthen
-    // (rather than translate) as the light lowers. Length = global elevation × per-layer length.
-    const [lx, ly] = this.lightDir;
-    const mag = Math.hypot(lx, ly) || 1;
-    const ax = -lx / mag;
-    const ay = -ly / mag; // unit "away from light" — the direction the shadow stretches
-    const angle = Math.atan2(ay, ax); // sprite local +X aligns with this
     for (const l of this.layers) {
       const sh = l.shadow;
       if (!sh) continue;
       const s = l.sprite;
+      // Soft contact shadow: the product's silhouette, slightly larger, nudged a little in
+      // the away-from-light direction and softened — a flat-lay shadow hugging the object.
+      sh.anchor.set(0.5);
       const w = s.texture.width * Math.abs(s.scale.x);
       const h = s.texture.height * Math.abs(s.scale.y);
-      const foot = Math.max(w, h); // object footprint reference
-      const L = this.shadowElevation * l.shadowDist; // 1 = neutral; higher = lower light = longer
-      const len = foot * (0.5 + 0.6 * L); // length grows with L (≈1.1× foot at neutral)
-      const wid = foot * 0.9; // perpendicular width stays ~object footprint
-      // Pin the near edge ~at the object (anchor toward the light side) and extend away from it.
-      sh.rotation = angle;
-      sh.anchor.set(0.18, 0.5);
-      sh.scale.set(len / sh.texture.width, wid / sh.texture.height);
-      sh.position.set(s.x, s.y);
+      const k = 1.05 + (l.shadowDist - 1) * 0.05; // slightly larger for taller objects
+      sh.scale.set(s.scale.x * k, s.scale.y * k);
+      sh.rotation = s.rotation;
+      const off = Math.max(w, h) * 0.05 * l.shadowDist; // modest offset opposite the light
+      sh.position.set(s.x - this.lightDir[0] * off, s.y - this.lightDir[1] * off);
     }
-  }
-
-  setShadowElevation(v: number) {
-    this.shadowElevation = v;
-    this.syncShadows();
-    this.onChange?.();
   }
 
   /** Apply the current preset's shadow character (softness → blur, opacity → alpha) to a

@@ -66,7 +66,6 @@ async function saveCurrentProject() {
     angle: currentLightAngle,
     isPrompt: lightingIsPrompt,
     promptText: lightingPromptText,
-    elevation: parseFloat(($("elevation") as HTMLInputElement).value),
   };
   currentProject.gel = {
     hi: currentGel.hi,
@@ -246,30 +245,16 @@ lightPromptBox.addEventListener("input", () => {
 /** The lighting instruction sent to the final bake — the user's prompt when in custom mode,
  *  otherwise the selected preset's researched description + derived direction. */
 function lightingInstruction(): string {
-  const base = (() => {
-    if (lightingIsPrompt && lightingPromptText.trim()) {
-      return (
-        `${lightingPromptText.trim()} Make every product and prop shadow fall in one consistent ` +
-        `direction, matching the rough shadows already visible in the first (layout) image.`
-      );
-    }
-    // Use the LIVE light direction (the dial may have rotated it off the preset default), so the
-    // bake's shadow angle matches what the user set in the UI — not the preset's hardcoded vector.
-    const dir: [number, number] = [Math.cos(currentLightAngle), Math.sin(currentLightAngle)];
-    return lightingBakeInstruction(currentLighting, dir);
-  })();
-  return base + shadowLengthPhrase();
-}
-
-// Global shadow-length / light-height phrase derived from the Light Elevation slider, so the bake's
-// shadow length matches the working canvas (higher value = lower light = longer shadows).
-function shadowLengthPhrase(): string {
-  const v = parseFloat(($("elevation") as HTMLInputElement).value);
-  if (v >= 2.0) return " The light is LOW: cast long, far-reaching shadows that stretch well past each object.";
-  if (v >= 1.4) return " The light is fairly low: cast noticeably long shadows.";
-  if (v <= 0.5) return " The light is HIGH overhead: keep shadows short and tight beneath each object.";
-  if (v <= 0.8) return " The light is fairly high: keep shadows fairly short.";
-  return " Cast shadows of natural, moderate length.";
+  if (lightingIsPrompt && lightingPromptText.trim()) {
+    return (
+      `${lightingPromptText.trim()} Make every product and prop shadow fall in one consistent ` +
+      `direction, matching the rough shadows already visible in the first (layout) image.`
+    );
+  }
+  // Use the LIVE light direction (the dial may have rotated it off the preset default), so the
+  // bake's shadow angle matches what the user set in the UI — not the preset's hardcoded vector.
+  const dir: [number, number] = [Math.cos(currentLightAngle), Math.sin(currentLightAngle)];
+  return lightingBakeInstruction(currentLighting, dir);
 }
 const lightingLabel = () => (lightingIsPrompt ? "Custom lighting" : currentLighting.label);
 
@@ -289,7 +274,6 @@ function wireSlider(id: string, apply: (v: number) => void) {
 wireSlider("highlights", (v) => scene.setHighlights(v));
 wireSlider("shadows", (v) => scene.setShadows(v));
 wireSlider("exposure", (v) => scene.setExposure(v));
-wireSlider("elevation", (v) => scene.setShadowElevation(v)); // global shadow length / light height
 
 // --- Color / Gel: duotone tint tiles + a custom color, applied over the scene ---
 type RGB = [number, number, number];
@@ -823,11 +807,6 @@ async function openProjectObject(p: Project) {
   currentLightAngle = p.lighting.angle;
   scene.setLightAngle(p.lighting.angle);
   placeDialHandle(p.lighting.angle);
-  // Global shadow length / light elevation.
-  const elev = p.lighting.elevation ?? 1;
-  ($("elevation") as HTMLInputElement).value = String(elev);
-  $("elevationVal").textContent = elev.toFixed(2);
-  scene.setShadowElevation(elev);
   // Custom (prompt-based) lighting overrides the preset tile selection when saved.
   lightingPromptText = p.lighting.promptText ?? "";
   lightPromptBox.value = lightingPromptText;

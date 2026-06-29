@@ -12,7 +12,6 @@ export interface ProjectLighting {
   angle: number; // key-light direction (radians)
   isPrompt?: boolean; // true when lighting is driven by a custom text prompt
   promptText?: string; // the custom lighting description (used when isPrompt)
-  elevation?: number; // global light height / shadow-length multiplier (1 = neutral)
 }
 
 export interface Project {
