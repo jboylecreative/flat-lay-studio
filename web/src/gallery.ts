@@ -33,8 +33,11 @@ async function dbAdd(item: GenItem) {
   await reqP((await store(STORE, "readwrite")).add(item));
 }
 async function dbAllForProject(projectId: string): Promise<GenItem[]> {
-  const all = await reqP((await store(STORE, "readonly")).getAll() as IDBRequest<GenItem[]>);
-  return all.filter((it) => it.projectId === projectId).sort((a, b) => b.createdAt - a.createdAt);
+  // Load ONLY this project's generations via the projectId index (avoids reading every
+  // generation from every project, which froze the tab on large stores).
+  const s = await store(STORE, "readonly");
+  const mine = await reqP(s.index("projectId").getAll(projectId) as IDBRequest<GenItem[]>);
+  return mine.sort((a, b) => b.createdAt - a.createdAt);
 }
 async function dbDelete(id: string) {
   await reqP((await store(STORE, "readwrite")).delete(id));

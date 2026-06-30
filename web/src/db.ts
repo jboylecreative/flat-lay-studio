@@ -2,7 +2,7 @@
 // "projects" store (saved project state). Both modules open the same DB at one version.
 
 const DB_NAME = "flatlay";
-const VERSION = 2;
+const VERSION = 3;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -12,7 +12,10 @@ export function openDb(): Promise<IDBDatabase> {
       const req = indexedDB.open(DB_NAME, VERSION);
       req.onupgradeneeded = () => {
         const d = req.result;
-        if (!d.objectStoreNames.contains("generations")) d.createObjectStore("generations", { keyPath: "id" });
+        const gens = d.objectStoreNames.contains("generations")
+          ? req.transaction!.objectStore("generations")
+          : d.createObjectStore("generations", { keyPath: "id" });
+        if (!gens.indexNames.contains("projectId")) gens.createIndex("projectId", "projectId");
         if (!d.objectStoreNames.contains("projects")) d.createObjectStore("projects", { keyPath: "id" });
       };
       req.onsuccess = () => resolve(req.result);
