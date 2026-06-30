@@ -20,7 +20,8 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   aspect: string; // e.g. "1:1"
-  resolution: string; // "1K" | "2K" | "4K"
+  canvasSize?: string; // working document size "1K"|"2K"|"4K" (absent on old projects → "1K")
+  resolution: string; // final bake OUTPUT resolution "1K" | "2K" | "4K"
   lighting: ProjectLighting;
   gel?: { hi: number[]; lo: number[]; strength: number; angle?: number; mix?: number };
   gobo?: GoboState;
@@ -64,7 +65,8 @@ export function newProject(name: string): Project {
     createdAt: now,
     updatedAt: now,
     aspect: "1:1",
-    resolution: "2K",
+    canvasSize: "2K", // new projects default to a 2K working canvas
+    resolution: "2K", // final bake output
     lighting: { presetId: "bright-airy", highlight: 0.55, shadow: 1.0, exposure: 1.0, angle: -Math.PI / 2 },
     layers: [],
   };

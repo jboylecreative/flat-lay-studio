@@ -14,25 +14,33 @@ import "./styles.css";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-const CANVAS = 1024; // base longest edge of the document
-const scene = new Scene($("stage"), CANVAS);
+// Canvas Size = the true working document resolution (and the res new bg/props generate at, and
+// the composite res sent to the bake). Output Resolution = only the final nano-banana bake output.
+const canvasPx = (size: string): number => (size === "1K" ? 1024 : size === "4K" ? 4096 : 2048);
+let canvasSize = "2K"; // working document longest edge
+let outputResolution = "2K"; // final bake output
+const scene = new Scene($("stage"), canvasPx(canvasSize));
 
-// Current document size + output resolution (driven by the Canvas controls).
-let doc = { width: CANVAS, height: CANVAS };
-let resolution = "2K";
-function aspectDims(ar: string): { width: number; height: number } {
+let doc = { width: canvasPx(canvasSize), height: canvasPx(canvasSize) };
+function aspectDims(ar: string, longEdge = canvasPx(canvasSize)): { width: number; height: number } {
   const [w, h] = ar.split(":").map(Number);
   return w >= h
-    ? { width: CANVAS, height: Math.round((CANVAS * h) / w) }
-    : { width: Math.round((CANVAS * w) / h), height: CANVAS };
+    ? { width: longEdge, height: Math.round((longEdge * h) / w) }
+    : { width: Math.round((longEdge * w) / h), height: longEdge };
 }
 ($("aspect") as HTMLSelectElement).addEventListener("change", (e) => {
   doc = aspectDims((e.target as HTMLSelectElement).value);
-  scene.setDocumentSize(doc.width, doc.height);
+  scene.resizeDocument(doc.width, doc.height); // reposition proportionally, keep element sizes
   markDirty();
 });
-($("resolution") as HTMLSelectElement).addEventListener("change", (e) => {
-  resolution = (e.target as HTMLSelectElement).value;
+($("canvasSize") as HTMLSelectElement).addEventListener("change", (e) => {
+  canvasSize = (e.target as HTMLSelectElement).value;
+  doc = aspectDims(($("aspect") as HTMLSelectElement).value);
+  scene.resizeDocument(doc.width, doc.height);
+  markDirty();
+});
+($("outputRes") as HTMLSelectElement).addEventListener("change", (e) => {
+  outputResolution = (e.target as HTMLSelectElement).value;
   markDirty();
 });
 
@@ -57,7 +65,8 @@ async function saveCurrentProject() {
   if (!currentProject) return;
   currentProject.updatedAt = Date.now();
   currentProject.aspect = ($("aspect") as HTMLSelectElement).value;
-  currentProject.resolution = resolution;
+  currentProject.canvasSize = canvasSize;
+  currentProject.resolution = outputResolution; // `resolution` = final bake output (back-compat)
   currentProject.lighting = {
     presetId: currentLighting.id,
     highlight: parseFloat(($("highlights") as HTMLInputElement).value),
@@ -643,7 +652,7 @@ $("genBg").addEventListener("click", async () => {
   setBusy(true);
   setStatus("Generating background… (backend / fal.ai)");
   try {
-    const url = await generateBackground(prompt, doc, currentLighting.prompt, lightingRefUri ?? undefined, resolution, bgRefUri ? [bgRefUri] : undefined);
+    const url = await generateBackground(prompt, doc, currentLighting.prompt, lightingRefUri ?? undefined, canvasSize, bgRefUri ? [bgRefUri] : undefined);
     await scene.addBackground(url, prompt);
     gallery?.add("background", url, currentLighting.label);
     setStatus("Background generated.");
@@ -665,6 +674,7 @@ $("addProp").addEventListener("click", async () => {
     // so we only pass an optional appearance reference — no scene/lighting.
     const url = await generateProp(prompt, {
       refs: propRefUri ? [propRefUri] : undefined,
+      resolution: canvasSize, // new props generate at the current canvas resolution
     });
     await scene.addProp(url, prompt);
     gallery?.add("prop", url, currentLighting.label);
@@ -686,7 +696,7 @@ $("renderFinal").addEventListener("click", async () => {
   setStatus("Rendering final… (nano-banana; single-reference relight)");
   try {
     // High-res composite (3×), honest exposure (no offset) — it carries all fidelity.
-    const composite = await scene.getCompositeDataURL(0, 3);
+    const composite = await scene.getCompositeDataURL(0, 1); // true document resolution (no supersample)
     // === DEBUG (temporary — delete this block to remove): surface the exact composite sent. ===
     await gallery?.add("final", composite, `⚠ SENT REF — ${lightingLabel()}`);
     // === end DEBUG ===
@@ -697,7 +707,7 @@ $("renderFinal").addEventListener("click", async () => {
       doc,
       lightingInstruction(),
       lightingRefUri ?? undefined,
-      resolution,
+      outputResolution,
       goboDescription(),
       finalNotes // optional user instructions → appended to the master prompt
     );
@@ -789,12 +799,14 @@ async function openProjectObject(p: Project) {
   propRefUri = null;
   showRef("propRefInfo", null, () => {});
 
-  // Canvas
+  // Canvas — old projects keep whatever size they were saved at (1K) with no scaling.
+  canvasSize = p.canvasSize ?? "1K";
+  outputResolution = p.resolution ?? "2K"; // `resolution` field = final bake output
+  ($("canvasSize") as HTMLSelectElement).value = canvasSize;
+  ($("outputRes") as HTMLSelectElement).value = outputResolution;
   ($("aspect") as HTMLSelectElement).value = p.aspect;
-  doc = aspectDims(p.aspect);
+  doc = aspectDims(p.aspect, canvasPx(canvasSize));
   scene.setDocumentSize(doc.width, doc.height);
-  ($("resolution") as HTMLSelectElement).value = p.resolution;
-  resolution = p.resolution;
 
   // Lighting
   const preset = LIGHTING_PRESETS.find((x) => x.id === p.lighting.presetId) ?? LIGHTING_PRESETS[0];

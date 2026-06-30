@@ -65,18 +65,19 @@ interface GeneratePropBody {
   scene?: string;
   lighting?: string;
   lightingRef?: string;
+  resolution?: string;
 }
 
 // M2: generate a prop as a transparent (background-removed) image (SPEC §8).
 app.post<{ Body: GeneratePropBody }>("/generateProp", async (req, reply) => {
-  const { prompt, refs, scene, lighting, lightingRef } = req.body ?? {};
+  const { prompt, refs, scene, lighting, lightingRef, resolution } = req.body ?? {};
   if (!prompt || !prompt.trim()) {
     return reply.code(400).send({ error: "prompt is required" });
   }
   try {
     const result = await router
       .forTask("prop_generation")
-      .generateProp({ prompt: prompt.trim(), refs, scene, lighting, lightingRef });
+      .generateProp({ prompt: prompt.trim(), refs, scene, lighting, lightingRef, resolution });
     return { imageBase64: result.imageBase64 };
   } catch (err) {
     req.log.error(err);

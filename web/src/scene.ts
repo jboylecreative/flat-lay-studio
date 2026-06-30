@@ -450,23 +450,39 @@ export class Scene {
     this.fitToViewport();
   };
 
-  /** Change the document (artboard) dimensions. Backgrounds re-cover the new size;
-   *  other layers keep their positions. */
+  /** Set the document (artboard) dimensions without touching layers. Used at project load,
+   *  where loadLayers() then applies the saved layer transforms. */
   setDocumentSize(w: number, h: number) {
     this.width = w;
     this.height = h;
     this.drawArtboard();
     this.drawDocMask();
-    for (const l of this.layers) {
-      if (l.kind !== "background") continue;
-      const t = l.sprite.texture;
-      l.sprite.position.set(w / 2, h / 2);
-      l.sprite.scale.set(Math.max(w / t.width, h / t.height));
-    }
     this.rebuildGel(); // redraw overlays at the new document size
     this.rebuildGobo();
     this.syncShadows();
     this.fitToViewport();
+  }
+
+  /** Resize the document mid-work (canvas-size or aspect change): grow/shrink the artboard and
+   *  reposition every layer PROPORTIONALLY so the composition is preserved, but keep each layer's
+   *  scale (native pixel size) — products/props are never upscaled, and the background keeps its
+   *  size (it may no longer fill a larger canvas until regenerated). */
+  resizeDocument(w: number, h: number) {
+    const rx = w / this.width;
+    const ry = h / this.height;
+    this.width = w;
+    this.height = h;
+    this.drawArtboard();
+    this.drawDocMask();
+    for (const l of this.layers) {
+      l.sprite.position.set(l.sprite.x * rx, l.sprite.y * ry); // keep relative placement
+      // scale intentionally left unchanged — no upscaling of any element
+    }
+    this.rebuildGel();
+    this.rebuildGobo();
+    this.syncShadows();
+    this.fitToViewport();
+    this.onChange?.();
   }
 
   /** Set the gobo overlay (merges with current state; reloads the custom image only when

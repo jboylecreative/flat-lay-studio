@@ -55,6 +55,8 @@ export interface GeneratePropInput {
   lighting?: string;
   /** Optional lighting reference image (data URI/URL) to mirror its lighting (M3+). */
   lightingRef?: string;
+  /** Output resolution: "1K" | "2K" | "4K" (default 2K). */
+  resolution?: string;
 }
 
 export interface Renderer {

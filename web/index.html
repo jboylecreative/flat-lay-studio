@@ -38,8 +38,8 @@
               <option value="16:9">16 : 9 (wide)</option>
             </select>
           </label>
-          <label>Resolution
-            <select id="resolution">
+          <label>Canvas Size
+            <select id="canvasSize">
               <option value="1K">1K</option>
               <option value="2K" selected>2K</option>
               <option value="4K">4K</option>
@@ -143,6 +143,13 @@
 
         <section>
           <h2>Output</h2>
+          <label>Output Resolution
+            <select id="outputRes">
+              <option value="1K">1K</option>
+              <option value="2K" selected>2K</option>
+              <option value="4K">4K</option>
+            </select>
+          </label>
           <textarea id="finalNotes" class="prompt-box" rows="2" placeholder="Optional final instructions for the render (appended to the prompt)…"></textarea>
           <button id="renderFinal" class="primary">Render Final (nano-banana)</button>
           <button id="exportPsd">Export PSD</button>

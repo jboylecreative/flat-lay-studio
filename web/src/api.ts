@@ -34,7 +34,7 @@ export async function generateBackground(
 /** Generate a prop as a transparent (background-removed) PNG. Returns a PNG data URI. */
 export async function generateProp(
   prompt: string,
-  opts: { refs?: string[]; scene?: string; lighting?: string; lightingRef?: string } = {}
+  opts: { refs?: string[]; scene?: string; lighting?: string; lightingRef?: string; resolution?: string } = {}
 ): Promise<string> {
   const res = await fetch(`${BACKEND}/generateProp`, {
     method: "POST",

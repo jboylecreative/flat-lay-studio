@@ -292,7 +292,7 @@ export class FalRenderer implements Renderer {
     const gen = await subscribeWithRetry(genModel, {
       prompt,
       aspect_ratio: "1:1",
-      resolution: "2K",
+      resolution: input.resolution ?? "2K",
       ...(useEdit ? { image_urls: imageUrls } : {}),
     });
     const genUrl = (gen as any)?.data?.images?.[0]?.url;
