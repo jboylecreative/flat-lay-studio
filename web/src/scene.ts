@@ -721,7 +721,7 @@ export class Scene {
     const tex = await loadTrimmedTexture(url);
     const layer = this.makeLayer("product", name, tex, true, url);
     layer.sprite.position.set(this.width / 2, this.height / 2);
-    layer.sprite.scale.set((this.width * 0.45) / tex.width); // ~45% of canvas width
+    layer.sprite.scale.set(1); // native 1:1 — on-canvas size reflects the product's true resolution
     this.layers.push(layer); // top
     this.rebuildWorld();
     this.syncShadows();
