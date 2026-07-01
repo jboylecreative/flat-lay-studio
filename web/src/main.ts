@@ -1,7 +1,7 @@
 import { Scene, type GoboState } from "./scene";
 import { LIGHTING_PRESETS, GEL_PRESETS, presetTone, lightingBakeInstruction, type LightingPreset, type GelPreset } from "./lighting";
 import { generateBackground, generateProp, integrateProduct, removeBackground } from "./api";
-import { initGallery, type GalleryHandle } from "./gallery";
+import { initGallery, purgeSentRefs, type GalleryHandle } from "./gallery";
 import {
   listProjects,
   saveProject,
@@ -917,6 +917,16 @@ scene.onChange = markDirty;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") saveCurrentProject();
 });
+
+// One-time: purge the old "⚠ SENT REF" debug images a prior build left in the gallery store.
+if (!localStorage.getItem("flatlay.purgedSentRefs")) {
+  purgeSentRefs()
+    .then((n) => {
+      localStorage.setItem("flatlay.purgedSentRefs", "1");
+      if (n) console.log(`Removed ${n} debug SENT REF image(s) from the gallery.`);
+    })
+    .catch((err) => console.warn("SENT REF purge failed:", err));
+}
 
 refreshLauncher();
 setStatus("Open a project or create one to begin.");

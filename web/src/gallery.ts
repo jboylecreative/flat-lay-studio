@@ -43,6 +43,26 @@ async function dbDelete(id: string) {
   await reqP((await store(STORE, "readwrite")).delete(id));
 }
 
+/** One-time cleanup: delete the temporary "⚠ SENT REF" debug generations a prior build wrote on
+ *  every render. Streams via a cursor (no giant getAll) and returns how many were removed. */
+export async function purgeSentRefs(): Promise<number> {
+  const s = await store(STORE, "readwrite");
+  return new Promise<number>((resolve, reject) => {
+    let deleted = 0;
+    const req = s.openCursor();
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (!cur) return resolve(deleted);
+      if (((cur.value as GenItem).name || "").startsWith("⚠ SENT REF")) {
+        cur.delete();
+        deleted++;
+      }
+      cur.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+
 /** Downscale a data URL to a small JPEG thumbnail for the strip/grid. */
 function makeThumb(dataUrl: string, max = 280): Promise<string> {
   return new Promise((resolve) => {
