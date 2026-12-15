@@ -25,6 +25,7 @@ export interface Project {
   lighting: ProjectLighting;
   gel?: { hi: number[]; lo: number[]; strength: number; angle?: number; mix?: number };
   gobo?: GoboState;
+  goboHistory?: { url: string; prompt: string }[]; // recent gobos to flip between & re-apply
   layers: SerializedLayer[];
 }
 

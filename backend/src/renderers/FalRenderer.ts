@@ -3,6 +3,7 @@ import {
   type GenerateBackgroundInput,
   type IntegrateProductInput,
   type GeneratePropInput,
+  type GenerateGoboInput,
   type ImageResult,
   type Renderer,
   NotImplementedError,
@@ -24,6 +25,11 @@ const BG_REMOVAL_MODEL = process.env.FAL_BG_REMOVAL_MODEL ?? "fal-ai/birefnet/v2
 const LIGHTING_REF_CLAUSE =
   " Match the lighting (direction, color temperature, intensity) of the provided lighting " +
   "reference image; do not copy its content or objects.";
+
+const GEL_REF_CLAUSE =
+  " One of the provided images is a flat two-color gradient swatch — it is a COLOR REFERENCE ONLY " +
+  "(the colored lighting gels to apply), NOT scene content: do not place it in the scene or treat " +
+  "it as an object. Sample its colors and grade the scene's lighting as if lit through gels of those colors.";
 
 // Aspect ratios nano-banana-2 supports (excluding the extreme strip ratios that
 // never match a real canvas). Used to map a requested w/h to the nearest value.
@@ -137,6 +143,38 @@ export class FalRenderer implements Renderer {
     return { imageBase64: await toBase64(images[0]) };
   }
 
+  async generateGobo(input: GenerateGoboInput): Promise<ImageResult> {
+    // A full-frame black-and-white lighting mask that gets multiplied over the flat-lay scene.
+    // Frame it by use-case + scale so nano-banana sizes the pattern to a tabletop scene, and keep
+    // it free of specific pattern examples (e.g. "window"/"foliage") so it doesn't bias the user's
+    // own description. No background removal — this is a full-frame mask, not a cutout.
+    const prompt =
+      "A high-contrast black-and-white gobo lighting mask for flat-lay product photography — the " +
+      "mask that will be multiplied over a top-down (bird's-eye) tabletop scene to cast patterned " +
+      "shadows across the surface, products, and props. Shown as a flat overlay that fills the frame " +
+      "edge to edge. This is a SHADOW MAP: the subject described below is an OPAQUE OBJECT that BLOCKS " +
+      "light, so render the SHADOW IT CASTS as SOLID BLACK shapes on a PURE WHITE background — black = " +
+      "shadow where the object blocks the light, white = open light passing through the gaps around it. " +
+      "Draw the dark cast shadow of the object, NOT a brightly-lit picture of the object; the object's " +
+      "silhouette must be the BLACK region, never the white region. Grayscale only — no color, no " +
+      "text, no borders. Scale the pattern to the scene: the shadow shapes should read at the scale of " +
+      "light falling across a styled tabletop arrangement — several distinct shapes spanning the frame " +
+      "(roughly a handful across its width), not microscopic texture and not one single giant shape. " +
+      `Render the clean, high-contrast cast shadow of: ${input.prompt}.`;
+
+    const result = await subscribeWithRetry(NANO_BANANA_MODEL, {
+      prompt,
+      aspect_ratio: nearestAspectRatio(input.size?.width, input.size?.height),
+      resolution: input.resolution ?? "2K",
+    });
+
+    const images = (result as any)?.data?.images;
+    if (!Array.isArray(images) || images.length === 0) {
+      throw new Error("fal returned no images");
+    }
+    return { imageBase64: await toBase64(images[0]) };
+  }
+
   async integrateProduct(input: IntegrateProductInput): Promise<ImageResult> {
     // Relight/integrate the placed products into the scene, preserving their details.
     // image_urls[0] = current composite (encodes placement/lighting); the remaining images
@@ -182,7 +220,14 @@ export class FalRenderer implements Renderer {
       "grain, and color across every element — and must NEVER look like a cut-and-paste composite, " +
       "collage, or pasted-on cutouts. Elevate ONLY the lighting, tone, and realism — do NOT change the " +
       "layout, object positions, or any product's identity.";
+    const transparency =
+      " TRANSPARENT & REFRACTIVE MATERIALS: Analyze this image and identify any elements that appear " +
+      "to be made of transparent or semi-transparent materials, and add any reflections, refractions, " +
+      "or caustic highlights as appropriate for the lighting and materials. Also identify any elements " +
+      "behind transparent or semi-transparent materials and make those elements visible through the " +
+      "transparent or semi-transparent materials, with the appropriate refractions.";
     const tail =
+      (input.gel ? ` ${input.gel}` : "") +
       (input.gobo ? ` ${input.gobo}` : "") +
       (input.prompt ? ` Additional instructions (follow these): ${input.prompt}` : "") +
       " Output the full composed scene.";
@@ -205,6 +250,7 @@ export class FalRenderer implements Renderer {
           "background must be relit to match (never a separate, differently-lit layer). Only the lighting, " +
           "tone, and realism change — never the composition or any product's identity. " +
           renderQuality +
+          transparency +
           tail
         : // MULTI-REFERENCE (baseline behavior; preserved so `main` still works if merged).
           "TASK: Act as a professional product photographer. Turn the FIRST image (a rough layout mockup) " +
@@ -249,16 +295,18 @@ export class FalRenderer implements Renderer {
           "lighting, shadows, and color temperature harmonize with the rest of the scene, so the background " +
           "never looks like a separate, differently-lit layer. " +
           renderQuality +
+          transparency +
           tail;
 
     const imageUrls = [
       input.composite,
       ...refs.map((r) => r.url),
       ...(input.lightingRef ? [input.lightingRef] : []),
+      ...(input.gelRef ? [input.gelRef] : []), // color-gel gradient swatch (low priority, at the end)
     ].slice(0, 14);
 
     const result = await subscribeWithRetry(NANO_BANANA_EDIT_MODEL, {
-      prompt: prompt + (input.lightingRef ? LIGHTING_REF_CLAUSE : ""),
+      prompt: prompt + (input.lightingRef ? LIGHTING_REF_CLAUSE : "") + (input.gelRef ? GEL_REF_CLAUSE : ""),
       image_urls: imageUrls,
       aspect_ratio: nearestAspectRatio(input.size?.width, input.size?.height),
       resolution: input.resolution ?? "2K",

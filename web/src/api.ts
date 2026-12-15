@@ -31,6 +31,18 @@ export async function generateBackground(
   return `data:image/png;base64,${imageBase64}`;
 }
 
+/** Generate a black-and-white gobo lighting mask at the document aspect ratio. Returns a PNG data URI. */
+export async function generateGobo(prompt: string, size: Size, resolution?: string): Promise<string> {
+  const res = await fetch(`${BACKEND}/generateGobo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt, size, resolution }),
+  });
+  if (!res.ok) throw new Error(await errorMessage(res));
+  const { imageBase64 } = await res.json();
+  return `data:image/png;base64,${imageBase64}`;
+}
+
 /** Generate a prop as a transparent (background-removed) PNG. Returns a PNG data URI. */
 export async function generateProp(
   prompt: string,
@@ -56,12 +68,14 @@ export async function integrateProduct(
   lightingRef?: string,
   resolution?: string,
   gobo?: string,
-  prompt?: string
+  prompt?: string,
+  gel?: string,
+  gelRef?: string
 ): Promise<string> {
   const res = await fetch(`${BACKEND}/integrateProduct`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ composite, references, size, lighting, lightingRef, resolution, gobo, prompt }),
+    body: JSON.stringify({ composite, references, size, lighting, lightingRef, resolution, gobo, prompt, gel, gelRef }),
   });
   if (!res.ok) throw new Error(await errorMessage(res));
   const { imageBase64 } = await res.json();

@@ -116,29 +116,21 @@
 
         <section class="collapsible collapsed">
           <h2>Gobo</h2>
-          <label>Pattern
-            <select id="goboPattern">
-              <option value="none">None</option>
-              <option value="blinds">Blinds (horizontal)</option>
-              <option value="vblinds">Blinds (vertical)</option>
-              <option value="window">Window Grid</option>
-              <option value="panels">Window Panels</option>
-              <option value="diagonal">Diagonal Slats</option>
-              <option value="lattice">Lattice</option>
-              <option value="mesh">Mesh / Screen</option>
-              <option value="dapple">Dappled</option>
-              <option value="leaves">Foliage / Leaves</option>
-              <option value="prompt">Describe (prompt)…</option>
-              <option value="custom">Custom…</option>
-            </select>
-          </label>
-          <input type="text" id="goboPrompt" placeholder="e.g. dappled light through palm leaves from the left" hidden />
-          <label class="filebtn">Upload gobo mask<input type="file" id="goboFile" accept="image/*" hidden /></label>
+          <textarea id="goboPrompt" class="prompt-box" rows="2" placeholder="Describe the gobo light pattern, e.g. dappled light through slatted blinds from the left"></textarea>
+          <button id="genGobo">Generate Gobo</button>
+          <label class="filebtn">Upload gobo mask (needs a description above)<input type="file" id="goboFile" accept="image/*" hidden /></label>
           <div id="goboFileInfo" class="ref-info"></div>
+          <label class="gobo-toggle"><input type="checkbox" id="goboVisible" checked /> Show gobo</label>
+          <label class="gobo-toggle"><input type="checkbox" id="goboInvert" /> Invert (shadow ⇄ light)</label>
+          <div id="goboHistory" class="gobo-history"></div>
           <label>Angle <span id="goboAngleVal" class="val">0</span><input type="range" id="goboAngle" min="0" max="180" step="1" value="0" /></label>
-          <label>Scale <span id="goboScaleVal" class="val">0.50</span><input type="range" id="goboScale" min="0" max="3" step="0.01" value="0.5" /></label>
+          <label>Scale <span id="goboScaleVal" class="val">1.00</span><input type="range" id="goboScale" min="0" max="3" step="0.01" value="1" /></label>
           <label>Softness <span id="goboSoftnessVal" class="val">0.30</span><input type="range" id="goboSoftness" min="0" max="1" step="0.01" value="0.3" /></label>
-          <label>Intensity <span id="goboIntensityVal" class="val">0.50</span><input type="range" id="goboIntensity" min="0" max="1" step="0.01" value="0.5" /></label>
+          <label>Opacity <span id="goboOpacityVal" class="val">0.50</span><input type="range" id="goboOpacity" min="0" max="1" step="0.01" value="0.5" /></label>
+          <label>Stretch H <span id="goboStretchXVal" class="val">1.00</span><input type="range" id="goboStretchX" min="0.25" max="4" step="0.05" value="1" /></label>
+          <label>Stretch V <span id="goboStretchYVal" class="val">1.00</span><input type="range" id="goboStretchY" min="0.25" max="4" step="0.05" value="1" /></label>
+          <label>Position H <span id="goboOffsetXVal" class="val">0.00</span><input type="range" id="goboOffsetX" min="-1" max="1" step="0.01" value="0" /></label>
+          <label>Position V <span id="goboOffsetYVal" class="val">0.00</span><input type="range" id="goboOffsetY" min="-1" max="1" step="0.01" value="0" /></label>
         </section>
 
         <section>

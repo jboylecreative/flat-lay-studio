@@ -1,6 +1,6 @@
-import { Scene, type GoboState } from "./scene";
+import { Scene, type GoboState, type ClipboardEntry } from "./scene";
 import { LIGHTING_PRESETS, GEL_PRESETS, presetTone, lightingBakeInstruction, type LightingPreset, type GelPreset } from "./lighting";
-import { generateBackground, generateProp, integrateProduct, removeBackground } from "./api";
+import { generateBackground, generateProp, generateGobo, integrateProduct, removeBackground } from "./api";
 import { initGallery, purgeSentRefs, type GalleryHandle } from "./gallery";
 import {
   listProjects,
@@ -84,6 +84,7 @@ async function saveCurrentProject() {
     mix: currentGel.mix,
   };
   currentProject.gobo = { ...currentGobo };
+  currentProject.goboHistory = goboHistory;
   currentProject.layers = scene.serialize();
   await saveProject(currentProject);
 }
@@ -291,6 +292,7 @@ const gelHiInput = $("gelColorHi") as HTMLInputElement;
 const gelLoInput = $("gelColorLo") as HTMLInputElement;
 const gelStrengthInput = $("gelStrength") as HTMLInputElement;
 let currentGel = { hi: [1, 1, 1] as RGB, lo: [1, 1, 1] as RGB, strength: 0, angle: 135, mix: 0.5 };
+let currentGelLabel = ""; // active preset label, or "Custom" for hand-picked colors ("" = none)
 
 const hexToRgb01 = (hex: string): RGB => [
   parseInt(hex.slice(1, 3), 16) / 255,
@@ -315,6 +317,7 @@ function applyGel() {
 }
 function selectGel(p: GelPreset, btn: HTMLButtonElement) {
   currentGel = { ...currentGel, hi: [...p.hi] as RGB, lo: [...p.lo] as RGB, strength: p.strength };
+  currentGelLabel = p.strength > 0 ? p.label : "";
   for (const b of gelTilesEl.querySelectorAll("button")) b.classList.remove("active");
   btn.classList.add("active");
   applyGel();
@@ -332,9 +335,28 @@ function onGelColorChange() {
   const lo = hexToRgb01(gelLoInput.value);
   const strength = currentGel.strength > 0 ? currentGel.strength : 0.5;
   currentGel = { ...currentGel, hi, lo, strength };
+  currentGelLabel = "Custom";
   for (const b of gelTilesEl.querySelectorAll("button")) b.classList.remove("active");
   applyGel();
   markDirty();
+}
+// The color-gel instruction for the final bake: names the exact gel colors (hex) + direction so
+// nano-banana grades the scene as if lit through those studio gels. The gel is ALSO baked into the
+// composite, but the master prompt tells the model to discard the composite's color grade — this
+// clause (plus the gradient reference image) tells it the gel cast is intentional. Undefined when off.
+function gelDescription(): string | undefined {
+  if (currentGel.strength <= 0) return undefined;
+  const hi = rgb01ToHex(currentGel.hi);
+  const lo = rgb01ToHex(currentGel.lo);
+  const label = currentGelLabel && currentGelLabel !== "Custom" ? ` (a "${currentGelLabel}" gel look)` : "";
+  return (
+    `COLOR GEL${label}: Grade the whole scene as if lit through colored studio lighting gels forming a ` +
+    `two-tone gradient — ${hi} on one side transitioning to ${lo} on the other, oriented at about ` +
+    `${Math.round(currentGel.angle)} degrees. Push these gel colors into the highlights and midtones of ` +
+    `the lighting across the surface, product, and props. This colored cast is intentional and part of ` +
+    `the creative lighting — apply it; do NOT neutralize it back to white balance. The provided ` +
+    `two-color gradient swatch is the color reference for these gels.`
+  );
 }
 gelHiInput.addEventListener("input", onGelColorChange);
 gelLoInput.addEventListener("input", onGelColorChange);
@@ -357,85 +379,138 @@ gelStrengthInput.addEventListener("input", () => {
   markDirty();
 });
 
-// --- Gobo / Dapple: procedural patterns or a custom uploaded mask ---
-let currentGobo: GoboState = { pattern: "none", angle: 0, scale: 0.5, softness: 0.3, intensity: 0.5, customUrl: "", promptText: "" };
+// --- Gobo: an AI-generated or uploaded B&W mask, applied as a manipulable multiply overlay ---
+let currentGobo: GoboState = { pattern: "none", visible: true, angle: 0, scale: 1, softness: 0.3, opacity: 0.5, stretchX: 1, stretchY: 1, offsetX: 0, offsetY: 0, invert: false, customUrl: "", promptText: "" };
+// Recent gobos (generated or uploaded) the user can flip between and re-apply.
+let goboHistory: { url: string; prompt: string }[] = [];
+const GOBO_HISTORY_CAP = 8;
 function applyGobo() {
   void scene.setGobo(currentGobo);
 }
-// A textual description of the active gobo for the final-bake prompt (so nano-banana
-// reinforces the patterned shadows, not just preserves what's in the composite).
+// A textual description of the active gobo for the final-bake prompt (so nano-banana reinforces
+// the patterned shadows it already sees multiplied into the composite). promptText is required
+// for both generate and upload, so it's always present when a gobo is active.
 function goboDescription(): string | undefined {
-  if (currentGobo.pattern === "none") return undefined;
-  // Prompt mode: the user's own words drive the gobo, with no procedural mask.
-  if (currentGobo.pattern === "prompt") {
-    const text = (currentGobo.promptText ?? "").trim();
-    if (!text) return undefined;
-    return (
-      `GOBO: The scene is lit through a patterned gobo described as: ${text}. Cast these patterned ` +
-      `shadows consistently across the surface, the product, and the props.`
-    );
-  }
-  const names: Record<GoboState["pattern"], string> = {
-    none: "",
-    blinds: "horizontal window-blind",
-    vblinds: "vertical window-blind",
-    window: "window-grid",
-    panels: "window-pane",
-    diagonal: "diagonal slat",
-    lattice: "lattice",
-    mesh: "fine mesh/screen",
-    dapple: "dappled",
-    leaves: "dappled foliage/leaf",
-    prompt: "patterned",
-    custom: "patterned",
-  };
-  const name = names[currentGobo.pattern] || "patterned";
-  const soft = currentGobo.softness < 0.33 ? "hard-edged" : currentGobo.softness < 0.66 ? "soft" : "very soft";
-  const depth = currentGobo.intensity < 0.4 ? "subtle" : currentGobo.intensity < 0.7 ? "moderate" : "strong";
+  if (currentGobo.pattern !== "image" || !currentGobo.customUrl || !currentGobo.visible) return undefined;
+  const text = (currentGobo.promptText ?? "").trim();
   return (
-    `GOBO: The scene is lit through a ${name} gobo, casting ${depth}, ${soft} patterned shadows at ` +
-    `roughly ${Math.round(currentGobo.angle)} degrees. Keep these ${name} patterned shadows falling ` +
-    `consistently across the surface, the product, and the props.`
+    `GOBO: A black-and-white gobo lighting mask is overlaid over the whole scene (already visible ` +
+    `in the provided composite)${text ? `, depicting: ${text}` : ""}. Reproduce these patterned ` +
+    `light-and-shadow shapes cast consistently across the surface, the product, and the props, ` +
+    `matching the scale and angle shown.`
   );
 }
 
-function clearGoboCustom() {
-  currentGobo = { ...currentGobo, pattern: "none", customUrl: "" };
-  ($("goboPattern") as HTMLSelectElement).value = "none";
-  ($("goboPrompt") as HTMLElement).hidden = true;
+function clearGobo() {
+  currentGobo = { ...currentGobo, pattern: "none", customUrl: "" }; // keep promptText for a re-generate
   showRef("goboFileInfo", null, () => {});
   applyGobo();
+  renderGoboHistory();
   markDirty();
 }
-($("goboPattern") as HTMLSelectElement).addEventListener("change", (e) => {
-  currentGobo.pattern = (e.target as HTMLSelectElement).value as GoboState["pattern"];
-  ($("goboPrompt") as HTMLElement).hidden = currentGobo.pattern !== "prompt";
+
+// --- Gobo history: thumbnails of recent gobos; click to re-apply, ✕ to remove ---
+function addGoboToHistory(url: string, prompt: string) {
+  goboHistory = goboHistory.filter((g) => g.url !== url); // de-dupe / move to front
+  goboHistory.unshift({ url, prompt });
+  if (goboHistory.length > GOBO_HISTORY_CAP) goboHistory = goboHistory.slice(0, GOBO_HISTORY_CAP);
+  renderGoboHistory();
+}
+function applyGoboFromHistory(entry: { url: string; prompt: string }) {
+  currentGobo = { ...currentGobo, pattern: "image", visible: true, customUrl: entry.url, promptText: entry.prompt };
+  ($("goboPrompt") as HTMLTextAreaElement).value = entry.prompt;
+  ($("goboVisible") as HTMLInputElement).checked = true;
+  showRef("goboFileInfo", "gobo mask", clearGobo);
+  void scene.setGobo(currentGobo);
+  renderGoboHistory();
+  markDirty();
+}
+function renderGoboHistory() {
+  const strip = $("goboHistory");
+  strip.innerHTML = "";
+  for (const entry of goboHistory) {
+    const b = document.createElement("button");
+    b.className = `gobo-thumb${entry.url === currentGobo.customUrl ? " active" : ""}`;
+    b.title = entry.prompt || "gobo";
+    const img = document.createElement("img");
+    img.src = entry.url;
+    b.appendChild(img);
+    b.onclick = () => applyGoboFromHistory(entry);
+    const del = document.createElement("span");
+    del.className = "gobo-thumb-del";
+    del.textContent = "✕";
+    del.title = "Remove from history";
+    del.onclick = (e) => {
+      e.stopPropagation();
+      goboHistory = goboHistory.filter((g) => g.url !== entry.url);
+      renderGoboHistory();
+      markDirty();
+    };
+    b.appendChild(del);
+    strip.appendChild(b);
+  }
+}
+($("goboVisible") as HTMLInputElement).addEventListener("change", (e) => {
+  currentGobo.visible = (e.target as HTMLInputElement).checked;
   applyGobo();
   markDirty();
 });
-($("goboPrompt") as HTMLInputElement).addEventListener("input", (e) => {
-  currentGobo.promptText = (e.target as HTMLInputElement).value;
+($("goboInvert") as HTMLInputElement).addEventListener("change", (e) => {
+  currentGobo.invert = (e.target as HTMLInputElement).checked;
+  applyGobo();
   markDirty();
+});
+($("goboPrompt") as HTMLTextAreaElement).addEventListener("input", (e) => {
+  currentGobo.promptText = (e.target as HTMLTextAreaElement).value;
+  markDirty();
+});
+$("genGobo").addEventListener("click", async () => {
+  const prompt = ($("goboPrompt") as HTMLTextAreaElement).value.trim();
+  if (!prompt) return setStatus("Describe the gobo first.", true);
+  setBusy(true);
+  setStatus("Generating gobo… (nano-banana)");
+  try {
+    const url = await generateGobo(prompt, doc, canvasSize);
+    currentGobo = { ...currentGobo, pattern: "image", visible: true, customUrl: url, promptText: prompt };
+    ($("goboVisible") as HTMLInputElement).checked = true;
+    await scene.setGobo(currentGobo);
+    showRef("goboFileInfo", "generated gobo", clearGobo);
+    addGoboToHistory(url, prompt);
+    setStatus("Gobo applied. Adjust angle, scale, softness, opacity, stretch, and skew.");
+    markDirty();
+  } catch (err) {
+    setStatus((err as Error).message, true);
+  } finally {
+    setBusy(false);
+  }
 });
 ($("goboFile") as HTMLInputElement).addEventListener("change", async (e) => {
   const input = e.target as HTMLInputElement;
   const f = input.files?.[0];
   if (!f) return;
-  currentGobo.customUrl = await fileToDataURL(f);
-  currentGobo.pattern = "custom";
-  ($("goboPattern") as HTMLSelectElement).value = "custom";
-  showRef("goboFileInfo", f.name, clearGoboCustom);
+  if (!($("goboPrompt") as HTMLTextAreaElement).value.trim()) {
+    input.value = "";
+    return setStatus("Enter a gobo description above before uploading.", true);
+  }
+  const url = await fileToDataURL(f);
+  const prompt = ($("goboPrompt") as HTMLTextAreaElement).value.trim();
+  currentGobo = { ...currentGobo, pattern: "image", visible: true, customUrl: url, promptText: prompt };
+  ($("goboVisible") as HTMLInputElement).checked = true;
+  showRef("goboFileInfo", f.name, clearGobo);
+  addGoboToHistory(url, prompt);
   applyGobo();
   markDirty();
   input.value = "";
 });
-function wireGoboSlider(id: string, key: "angle" | "scale" | "softness" | "intensity") {
+type GoboSliderKey = "angle" | "scale" | "softness" | "opacity" | "stretchX" | "stretchY" | "offsetX" | "offsetY";
+function wireGoboSlider(id: string, key: GoboSliderKey) {
   const input = $(id) as HTMLInputElement;
   const out = $(`${id}Val`);
+  const isDegrees = key === "angle";
   input.addEventListener("input", () => {
     const v = parseFloat(input.value);
     currentGobo[key] = v;
-    out.textContent = key === "angle" ? String(Math.round(v)) : v.toFixed(2);
+    out.textContent = isDegrees ? String(Math.round(v)) : v.toFixed(2);
     applyGobo();
     markDirty();
   });
@@ -443,7 +518,11 @@ function wireGoboSlider(id: string, key: "angle" | "scale" | "softness" | "inten
 wireGoboSlider("goboAngle", "angle");
 wireGoboSlider("goboScale", "scale");
 wireGoboSlider("goboSoftness", "softness");
-wireGoboSlider("goboIntensity", "intensity");
+wireGoboSlider("goboOpacity", "opacity");
+wireGoboSlider("goboStretchX", "stretchX");
+wireGoboSlider("goboStretchY", "stretchY");
+wireGoboSlider("goboOffsetX", "offsetX");
+wireGoboSlider("goboOffsetY", "offsetY");
 
 // --- Collapsible side-panel sections (click the header to twirl) ---
 for (const sec of document.querySelectorAll<HTMLElement>("section.collapsible")) {
@@ -471,8 +550,8 @@ function renderLayers() {
   }
   for (const l of layers) {
     const row = document.createElement("div");
-    row.className = `layer-row${l.selected ? " selected" : ""}${l.visible ? "" : " hidden"}`;
-    row.draggable = true;
+    row.className = `layer-row${l.selected ? " selected" : ""}${l.visible ? "" : " hidden"}${l.locked ? " locked" : ""}`;
+    row.draggable = !l.locked;
 
     const eye = document.createElement("button");
     eye.textContent = l.visible ? "◉" : "○";
@@ -480,6 +559,14 @@ function renderLayers() {
     eye.onclick = (e) => {
       e.stopPropagation();
       scene.setLayerVisible(l.id, !l.visible);
+    };
+
+    const lock = document.createElement("button");
+    lock.textContent = l.locked ? "🔒" : "🔓";
+    lock.title = l.locked ? "Unlock layer" : "Lock layer";
+    lock.onclick = (e) => {
+      e.stopPropagation();
+      scene.setLayerLocked(l.id, !l.locked);
     };
 
     const name = document.createElement("span");
@@ -522,8 +609,13 @@ function renderLayers() {
       scene.removeLayer(l.id);
     };
 
-    row.append(eye, name, dup, del);
-    row.onclick = () => scene.selectLayer(l.id);
+    row.append(eye, lock, name, dup, del);
+    row.onclick = (e) => {
+      if (l.locked) return; // locked layers can't be selected
+      if (e.metaKey || e.ctrlKey) scene.toggleSelect(l.id);
+      else if (e.shiftKey) scene.addRange(l.id);
+      else scene.select([l.id]);
+    };
     row.addEventListener("dragstart", () => {
       dragId = l.id;
     });
@@ -540,8 +632,10 @@ function renderLayers() {
     });
     layersEl.appendChild(row);
   }
-  // Per-selected-layer controls reflect the selected (non-background) layer.
-  const sel = layers.find((l) => l.selected);
+  // Per-selected-layer controls reflect a single selected (non-background) layer. With a
+  // multi-selection they're disabled (these are per-element tweaks; groups only move/lock/copy).
+  const selectedRows = layers.filter((l) => l.selected);
+  const sel = selectedRows.length === 1 ? selectedRows[0] : undefined;
   const editable = !!sel && sel.kind !== "background";
   shadowLenInput.disabled = !editable;
   layerExpInput.disabled = !editable;
@@ -554,21 +648,27 @@ function renderLayers() {
 }
 const shadowLenInput = $("shadowLen") as HTMLInputElement;
 const layerExpInput = $("layerExp") as HTMLInputElement;
-const selectedId = () => scene.getLayers().find((l) => l.selected)?.id;
+// The single selected layer (per-layer controls only apply to a single selection).
+const selectedId = () => {
+  const sel = scene.getLayers().filter((l) => l.selected);
+  return sel.length === 1 ? sel[0].id : undefined;
+};
 shadowLenInput.addEventListener("input", () => {
   const id = selectedId();
   if (!id) return;
   const v = parseFloat(shadowLenInput.value);
   $("shadowLenVal").textContent = v.toFixed(1);
-  scene.setLayerShadowDist(id, v); // fires onChange → autosave
+  scene.setLayerShadowDist(id, v); // fires onChange → autosave (visual only)
 });
+shadowLenInput.addEventListener("change", () => scene.commitHistory()); // one undo step on release
 layerExpInput.addEventListener("input", () => {
   const id = selectedId();
   if (!id) return;
   const v = parseFloat(layerExpInput.value);
   $("layerExpVal").textContent = v.toFixed(2);
-  scene.setLayerExposure(id, v); // fires onChange → autosave
+  scene.setLayerExposure(id, v); // fires onChange → autosave (visual only)
 });
+layerExpInput.addEventListener("change", () => scene.commitHistory()); // one undo step on release
 function reorderLayers(fromId: string, toId: string) {
   const order = scene.getLayers().map((l) => l.id); // top-first
   const fi = order.indexOf(fromId);
@@ -706,7 +806,9 @@ $("renderFinal").addEventListener("click", async () => {
       lightingRefUri ?? undefined,
       outputResolution,
       goboDescription(),
-      finalNotes // optional user instructions → appended to the master prompt
+      finalNotes, // optional user instructions → appended to the master prompt
+      gelDescription(),
+      scene.getGelDataURL() ?? undefined // color-gel gradient swatch as a color reference
     );
     await gallery?.add("final", finalUrl, lightingLabel(), true); // open in lightbox
     setStatus("Final rendered — saved to the gallery (strip below / ⊞ Gallery).");
@@ -836,26 +938,51 @@ async function openProjectObject(p: Project) {
         mix: p.gel.mix ?? 0.5,
       }
     : { hi: [1, 1, 1], lo: [1, 1, 1], strength: 0, angle: 135, mix: 0.5 };
+  // Match a preset by colors to restore its label; else "Custom" (or "" when off).
+  const matched = GEL_PRESETS.find(
+    (pr) => pr.strength > 0 && rgb01ToHex(pr.hi as RGB) === rgb01ToHex(currentGel.hi) && rgb01ToHex(pr.lo as RGB) === rgb01ToHex(currentGel.lo)
+  );
+  currentGelLabel = currentGel.strength <= 0 ? "" : matched?.label ?? "Custom";
   for (const b of gelTilesEl.querySelectorAll("button")) b.classList.remove("active");
   if (currentGel.strength === 0) gelTilesEl.children[0]?.classList.add("active");
   applyGel();
 
-  // Gobo
-  currentGobo = p.gobo
-    ? { ...p.gobo, softness: p.gobo.softness ?? 0.3, promptText: p.gobo.promptText ?? "" }
-    : { pattern: "none", angle: 0, scale: 0.5, softness: 0.3, intensity: 0.5, customUrl: "", promptText: "" };
-  ($("goboPattern") as HTMLSelectElement).value = currentGobo.pattern;
-  ($("goboPrompt") as HTMLInputElement).value = currentGobo.promptText ?? "";
-  ($("goboPrompt") as HTMLElement).hidden = currentGobo.pattern !== "prompt";
-  ($("goboAngle") as HTMLInputElement).value = String(currentGobo.angle);
-  $("goboAngleVal").textContent = String(Math.round(currentGobo.angle));
-  ($("goboScale") as HTMLInputElement).value = String(currentGobo.scale);
-  $("goboScaleVal").textContent = currentGobo.scale.toFixed(2);
-  ($("goboSoftness") as HTMLInputElement).value = String(currentGobo.softness);
-  $("goboSoftnessVal").textContent = currentGobo.softness.toFixed(2);
-  ($("goboIntensity") as HTMLInputElement).value = String(currentGobo.intensity);
-  $("goboIntensityVal").textContent = currentGobo.intensity.toFixed(2);
-  showRef("goboFileInfo", currentGobo.pattern === "custom" ? "custom mask" : null, clearGoboCustom);
+  // Gobo — migrate legacy state: old procedural/prompt patterns (and any without a stored image)
+  // collapse to "none"; the old `intensity` field maps to `opacity`.
+  const g = p.gobo as (Partial<GoboState> & { intensity?: number }) | undefined;
+  currentGobo = {
+    pattern: g?.pattern === "image" && g.customUrl ? "image" : "none",
+    visible: g?.visible ?? true,
+    angle: g?.angle ?? 0,
+    scale: g?.scale ?? 1,
+    softness: g?.softness ?? 0.3,
+    opacity: g?.opacity ?? g?.intensity ?? 0.5,
+    stretchX: g?.stretchX ?? 1,
+    stretchY: g?.stretchY ?? 1,
+    offsetX: g?.offsetX ?? 0,
+    offsetY: g?.offsetY ?? 0,
+    invert: g?.invert ?? false,
+    customUrl: g?.customUrl ?? "",
+    promptText: g?.promptText ?? "",
+  };
+  ($("goboPrompt") as HTMLTextAreaElement).value = currentGobo.promptText ?? "";
+  const setGoboSlider = (id: string, v: number, degrees = false) => {
+    ($(id) as HTMLInputElement).value = String(v);
+    $(`${id}Val`).textContent = degrees ? String(Math.round(v)) : v.toFixed(2);
+  };
+  setGoboSlider("goboAngle", currentGobo.angle, true);
+  setGoboSlider("goboScale", currentGobo.scale);
+  setGoboSlider("goboSoftness", currentGobo.softness);
+  setGoboSlider("goboOpacity", currentGobo.opacity);
+  setGoboSlider("goboStretchX", currentGobo.stretchX);
+  setGoboSlider("goboStretchY", currentGobo.stretchY);
+  setGoboSlider("goboOffsetX", currentGobo.offsetX);
+  setGoboSlider("goboOffsetY", currentGobo.offsetY);
+  ($("goboVisible") as HTMLInputElement).checked = currentGobo.visible;
+  ($("goboInvert") as HTMLInputElement).checked = currentGobo.invert;
+  showRef("goboFileInfo", currentGobo.pattern === "image" ? "gobo mask" : null, clearGobo);
+  goboHistory = p.goboHistory ?? [];
+  renderGoboHistory();
   await scene.setGobo(currentGobo);
 
   // Layers + gallery
@@ -916,6 +1043,33 @@ $("projectsBtn").addEventListener("click", async () => {
 scene.onChange = markDirty;
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") saveCurrentProject();
+});
+
+// --- Keyboard: undo/redo, copy/paste, delete (guarded against typing in form fields) ---
+let clipboard: ClipboardEntry[] = [];
+window.addEventListener("keydown", (e) => {
+  const t = e.target as HTMLElement;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+  const mod = e.metaKey || e.ctrlKey;
+  if (mod && e.key.toLowerCase() === "z") {
+    e.preventDefault();
+    if (e.shiftKey) scene.redo();
+    else scene.undo();
+  } else if (mod && e.key.toLowerCase() === "y") {
+    e.preventDefault(); // Windows redo
+    scene.redo();
+  } else if (mod && e.key.toLowerCase() === "c") {
+    const copied = scene.copySelection();
+    if (copied.length) clipboard = copied;
+  } else if (mod && e.key.toLowerCase() === "v") {
+    if (clipboard.length) {
+      e.preventDefault();
+      scene.pasteEntries(clipboard);
+    }
+  } else if (e.key === "Delete" || e.key === "Backspace") {
+    e.preventDefault();
+    scene.removeSelected();
+  }
 });
 
 // One-time: purge the old "⚠ SENT REF" debug images a prior build left in the gallery store.

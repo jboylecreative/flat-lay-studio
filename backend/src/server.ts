@@ -85,6 +85,29 @@ app.post<{ Body: GeneratePropBody }>("/generateProp", async (req, reply) => {
   }
 });
 
+interface GenerateGoboBody {
+  prompt?: string;
+  size?: { width: number; height: number };
+  resolution?: string;
+}
+
+// Generate a black-and-white gobo lighting mask at the document aspect ratio.
+app.post<{ Body: GenerateGoboBody }>("/generateGobo", async (req, reply) => {
+  const { prompt, size, resolution } = req.body ?? {};
+  if (!prompt || !prompt.trim()) {
+    return reply.code(400).send({ error: "prompt is required" });
+  }
+  try {
+    const result = await router
+      .forTask("gobo_generation")
+      .generateGobo({ prompt: prompt.trim(), size, resolution });
+    return { imageBase64: result.imageBase64 };
+  } catch (err) {
+    req.log.error(err);
+    return reply.code(502).send({ error: falErrorMessage(err) });
+  }
+});
+
 interface RemoveBackgroundBody {
   image?: string;
 }
@@ -113,18 +136,20 @@ interface IntegrateProductBody {
   lightingRef?: string;
   resolution?: string;
   gobo?: string;
+  gel?: string;
+  gelRef?: string;
 }
 
 // M4 (first cut): relight/integrate the placed products into the scene (SPEC §3).
 app.post<{ Body: IntegrateProductBody }>("/integrateProduct", async (req, reply) => {
-  const { composite, references, prompt, size, lighting, lightingRef, resolution, gobo } = req.body ?? {};
+  const { composite, references, prompt, size, lighting, lightingRef, resolution, gobo, gel, gelRef } = req.body ?? {};
   if (!composite) {
     return reply.code(400).send({ error: "composite is required" });
   }
   try {
     const result = await router
       .forTask("product_integration")
-      .integrateProduct({ composite, references: references ?? [], prompt, size, lighting, lightingRef, resolution, gobo });
+      .integrateProduct({ composite, references: references ?? [], prompt, size, lighting, lightingRef, resolution, gobo, gel, gelRef });
     return { imageBase64: result.imageBase64 };
   } catch (err) {
     req.log.error(err);

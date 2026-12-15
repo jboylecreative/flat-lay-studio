@@ -6,6 +6,7 @@ import type { Renderer } from "./renderers/Renderer.js";
 export type Task =
   | "background_generation"
   | "prop_generation"
+  | "gobo_generation"
   | "scene_preview"
   | "final_bake"
   | "product_integration"

@@ -13,28 +13,22 @@ import {
   type FederatedPointerEvent,
 } from "pixi.js";
 
-export type GoboPattern =
-  | "none"
-  | "blinds"
-  | "vblinds"
-  | "window"
-  | "mesh"
-  | "panels"
-  | "diagonal"
-  | "lattice"
-  | "dapple"
-  | "leaves"
-  | "prompt"
-  | "custom";
+export type GoboPattern = "none" | "image";
 
 export interface GoboState {
-  pattern: GoboPattern;
+  pattern: GoboPattern; // "image" = an AI-generated or uploaded B&W mask overlay
+  visible: boolean; // on/off toggle that keeps the image + settings (distinct from clearing)
   angle: number; // degrees
-  scale: number; // 0..1 (pattern size/spacing)
+  scale: number; // zoom multiplier (1 = cover the frame)
   softness: number; // 0..1 (edge blur)
-  intensity: number; // 0..1 (shadow depth)
-  customUrl: string; // data URL when pattern === "custom"
-  promptText?: string; // verbal gobo description when pattern === "prompt" (bake-only, no mask)
+  opacity: number; // 0..1 (overlay strength / multiply alpha)
+  stretchX: number; // non-uniform horizontal scale multiplier (1 = none)
+  stretchY: number; // non-uniform vertical scale multiplier (1 = none)
+  offsetX: number; // horizontal position offset, fraction of half the frame width (0 = centered)
+  offsetY: number; // vertical position offset, fraction of half the frame height (0 = centered)
+  invert: boolean; // flip mask luminance (shadow ⇄ light) — reliable fix if the model draws it reversed
+  customUrl: string; // data URL of the generated/uploaded mask
+  promptText?: string; // required description (drives generation + the final-bake note)
 }
 
 const rgbCss = (c: [number, number, number]) =>
@@ -70,7 +64,8 @@ function drawGelGradient(
 }
 
 /** Draw a gobo/shadow mask onto a 2D context: white = light, darker = shadow (multiplied
- *  over the scene). Procedural patterns + an uploaded image for "custom". */
+ *  over the scene). The mask is an AI-generated or uploaded B&W image, cover-fit to the frame
+ *  and manipulable via angle, scale, softness, opacity, non-uniform stretch, and skew. */
 function drawGobo(
   ctx: CanvasRenderingContext2D,
   W: number,
@@ -80,79 +75,24 @@ function drawGobo(
 ) {
   ctx.fillStyle = "#ffffff";
   ctx.fillRect(0, 0, W, H);
-  const shadow = Math.round(255 * (1 - st.intensity));
-  const col = `rgb(${shadow},${shadow},${shadow})`;
+  if (st.pattern !== "image" || !img) return;
   ctx.save();
-  ctx.translate(W / 2, H / 2);
+  // Position offset (in frame axes, before rotation) shifts where the pattern/shadow falls.
+  ctx.translate(W / 2 + (st.offsetX * W) / 2, H / 2 + (st.offsetY * H) / 2);
   ctx.rotate((st.angle * Math.PI) / 180);
-  ctx.filter = `blur(${1 + st.softness * 26}px)`; // softness = edge blur
-  ctx.fillStyle = col;
-  const big = Math.max(W, H) * 1.8;
-  const P = 18 + st.scale * 150; // band period
-  let seed = 1234;
-  const rand = () => {
-    seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-    return seed / 0x7fffffff;
-  };
-  const bands = (period: number, thick: number, vertical: boolean) => {
-    for (let p = -big; p < big; p += period) {
-      if (vertical) ctx.fillRect(p, -big, thick, big * 2);
-      else ctx.fillRect(-big, p, big * 2, thick);
-    }
-  };
-  // Dense clustered leaf shadows for organic foliage/dapple.
-  const foliage = (clusters: number, perCluster: number, leaf: number) => {
-    const spread = big * 0.16 * (0.7 + st.scale);
-    const lf = leaf * (0.6 + st.scale * 1.3);
-    for (let c = 0; c < clusters; c++) {
-      const ccx = (rand() * 2 - 1) * big;
-      const ccy = (rand() * 2 - 1) * big;
-      for (let i = 0; i < perCluster; i++) {
-        const rx = ccx + (rand() * 2 - 1) * spread;
-        const ry = ccy + (rand() * 2 - 1) * spread;
-        const sz = lf * (0.5 + rand() * 1.2);
-        ctx.save();
-        ctx.translate(rx, ry);
-        ctx.rotate(rand() * Math.PI);
-        ctx.beginPath();
-        ctx.ellipse(0, 0, sz, sz * (0.28 + rand() * 0.35), 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
-    }
-  };
-
-  if (st.pattern === "custom" && img) {
-    const dw = big * (0.5 + st.scale * 1.6);
-    ctx.globalAlpha = st.intensity;
-    ctx.drawImage(img, -dw / 2, -dw / 2, dw, dw);
-    ctx.globalAlpha = 1;
-  } else if (st.pattern === "blinds") {
-    bands(P, P * 0.55, false);
-  } else if (st.pattern === "vblinds") {
-    bands(P, P * 0.55, true);
-  } else if (st.pattern === "window") {
-    bands(P, P * 0.5, false);
-    bands(P, P * 0.22, true);
-  } else if (st.pattern === "mesh") {
-    const m = P * 0.4;
-    bands(m, m * 0.45, false);
-    bands(m, m * 0.45, true);
-  } else if (st.pattern === "panels") {
-    bands(P * 1.9, P * 0.12, false);
-    bands(P * 1.9, P * 0.12, true);
-  } else if (st.pattern === "diagonal") {
-    ctx.rotate(Math.PI / 4);
-    bands(P, P * 0.5, false);
-  } else if (st.pattern === "lattice") {
-    ctx.rotate(Math.PI / 4);
-    bands(P, P * 0.28, false);
-    bands(P, P * 0.28, true);
-  } else if (st.pattern === "dapple") {
-    foliage(34, 26, 22); // ~880 leaf shadows in clusters
-  } else if (st.pattern === "leaves") {
-    foliage(48, 40, 14); // ~1900, denser and finer
-  }
+  // invert(1) flips the grayscale mask (shadow ⇄ light); blur softens the edges.
+  ctx.filter = `${st.invert ? "invert(1) " : ""}blur(${1 + st.softness * 26}px)`;
+  ctx.globalAlpha = st.opacity;
+  // Cover-fit to the frame diagonal so rotation never exposes white corners; stretch
+  // multipliers elongate the pattern along each axis.
+  const iw = img.width;
+  const ih = img.height;
+  const cover = Math.hypot(W, H) / Math.min(iw, ih);
+  const s = cover * st.scale;
+  const dw = iw * s * st.stretchX;
+  const dh = ih * s * st.stretchY;
+  ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+  ctx.globalAlpha = 1;
   ctx.restore();
 }
 import { RelightFilter, type LightParams } from "./lighting";
@@ -169,9 +109,12 @@ async function loadTexture(url: string): Promise<Texture> {
 /**
  * Load a product/prop image and crop away fully-transparent padding so its bounds
  * reflect the actual subject — otherwise wide empty margins make it scale too small
- * and the contact shadow balloon past it.
+ * and the contact shadow balloon past it. Returns both the texture and the cropped image
+ * as a data URL, so the caller can persist the tight version and never re-scan it (see
+ * `trimmed` on SerializedLayer). If the image is already tight (or has no opaque pixels),
+ * the original url is returned unchanged to avoid a needless re-encode.
  */
-async function loadTrimmedTexture(url: string): Promise<Texture> {
+async function loadTrimmedTexture(url: string): Promise<{ tex: Texture; url: string }> {
   const img = new Image();
   img.crossOrigin = "anonymous";
   img.src = url;
@@ -195,14 +138,15 @@ async function loadTrimmedTexture(url: string): Promise<Texture> {
       }
     }
   }
-  if (maxX < minX) return Texture.from(img); // no opaque pixels — use as-is
+  if (maxX < minX) return { tex: Texture.from(img), url }; // no opaque pixels — use as-is
   const cw = maxX - minX + 1;
   const ch = maxY - minY + 1;
+  if (minX === 0 && minY === 0 && cw === w && ch === h) return { tex: Texture.from(img), url }; // already tight
   const out = document.createElement("canvas");
   out.width = cw;
   out.height = ch;
   out.getContext("2d")!.drawImage(c, minX, minY, cw, ch, 0, 0, cw, ch);
-  return Texture.from(out);
+  return { tex: Texture.from(out), url: out.toDataURL("image/png") };
 }
 
 const dist = (a: { x: number; y: number }, b: { x: number; y: number }) =>
@@ -220,6 +164,7 @@ export interface LayerInfo {
   kind: LayerKind;
   visible: boolean;
   selected: boolean;
+  locked: boolean;
   shadowDist: number;
   exposure: number;
 }
@@ -237,6 +182,52 @@ export interface SerializedLayer {
   srcUrl: string;
   shadowDist?: number;
   exposure?: number;
+  locked?: boolean;
+  // Whether srcUrl is already cropped to the subject's bounds (no transparent margin). When set,
+  // the loader skips the per-pixel alpha scan. Absent on legacy projects → trimmed once on load.
+  trimmed?: boolean;
+}
+
+/** A copied layer held in the clipboard. Keeps the live `Texture` so paste never re-trims. */
+export interface ClipboardEntry {
+  tex: Texture;
+  srcUrl?: string;
+  trimmed: boolean;
+  kind: LayerKind;
+  name: string;
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  rotation: number;
+  shadowDist: number;
+  exposure: number;
+  locked: boolean;
+  hasShadow: boolean;
+}
+
+/** One undo/redo history entry: full layer state (with ids) + selection. */
+interface Snapshot {
+  entries: Array<{
+    id: string;
+    name: string;
+    kind: LayerKind;
+    visible: boolean;
+    locked: boolean;
+    trimmed: boolean;
+    srcUrl?: string;
+    x: number;
+    y: number;
+    scaleX: number;
+    scaleY: number;
+    rotation: number;
+    shadowDist: number;
+    exposure: number;
+    hasShadow: boolean;
+    tex: Texture; // live texture, so restore never re-decodes/re-trims for surviving layers
+  }>;
+  order: string[];
+  selectedIds: string[];
 }
 
 interface Layer {
@@ -247,17 +238,21 @@ interface Layer {
   grade: RelightFilter; // per-layer lighting grade (driven globally so the look is consistent)
   shadow?: Sprite; // companion silhouette shadow (product/props)
   visible: boolean;
+  locked: boolean; // locked layers can't be selected or edited
   seq: number; // creation order (for upload-order reference prioritization)
   srcUrl?: string; // original uploaded/generated image (the fidelity reference)
+  trimmed: boolean; // srcUrl is already cropped to the subject bounds (no re-scan needed)
   shadowDist: number; // per-layer shadow length/offset (1 = default)
   exposure: number; // per-layer exposure multiplier on top of the global exposure (1 = neutral)
 }
 
+type MoveTarget = { layer: Layer; dx: number; dy: number };
 type Action =
   | { type: "pan"; startPointer: { x: number; y: number }; startWorld: { x: number; y: number } }
-  | { type: "move"; layer: Layer; dx: number; dy: number }
+  | { type: "move"; targets: MoveTarget[]; moved: boolean }
   | { type: "scale"; layer: Layer; startDist: number; startScaleX: number; startScaleY: number }
   | { type: "rotate"; layer: Layer; startAngle: number; startRot: number }
+  | { type: "marquee"; startWorld: { x: number; y: number }; curWorld: { x: number; y: number }; additive: boolean; moved: boolean }
   | null;
 
 /** Global lift added to every preset's contact-shadow opacity in the working canvas, so
@@ -286,8 +281,16 @@ export class Scene {
   private docMask: Graphics; // clips content to the document bounds
   private artboard: Graphics; // the document bounds, drawn behind all layers
   private layers: Layer[] = []; // index 0 = bottom of stack
-  private selectedId: string | null = null;
+  private selectedIds: string[] = []; // ordered; last = "primary" (drives per-layer controls, range anchor)
   private idCounter = 0;
+
+  // Undo/redo history (in-memory, element/layer actions only). `present` = committed state.
+  private past: Snapshot[] = [];
+  private future: Snapshot[] = [];
+  private present: Snapshot | null = null;
+  private lastCommitKind = ""; // for coalescing bursts of the same action (e.g. arrow nudges)
+  private lastCommitAt = 0;
+  private static readonly HISTORY_CAP = 50;
 
   // Current global lighting state — applied to every layer's grade and to new layers.
   private lightParams: LightParams = { dir: [0, -1], intensity: 0.25, warmth: 0.12, contrast: 1.0, shadow: { softness: 0.6, opacity: 0.3 } };
@@ -305,7 +308,7 @@ export class Scene {
 
   // Gobo/dapple overlay (world-space multiply over the whole scene).
   private gobo?: Sprite;
-  private goboState: GoboState = { pattern: "none", angle: 0, scale: 0.5, softness: 0.3, intensity: 0.5, customUrl: "" };
+  private goboState: GoboState = { pattern: "none", visible: true, angle: 0, scale: 1, softness: 0.3, opacity: 0.5, stretchX: 1, stretchY: 1, offsetX: 0, offsetY: 0, invert: false, customUrl: "", promptText: "" };
   private goboImg?: HTMLImageElement;
 
   // Camera + interaction.
@@ -318,6 +321,8 @@ export class Scene {
   private boxOutline: Graphics;
   private handles: Graphics[] = [];
   private rotateHandle: Graphics;
+  private multiOutline: Graphics; // outlines for a multi-selection (no handles)
+  private marqueeBox: Graphics; // rubber-band rectangle during drag-select
 
   /** Fired when layers are added/removed/reordered/visibility/selection change. */
   onLayersChanged?: () => void;
@@ -378,7 +383,12 @@ export class Scene {
     this.rotateHandle.on("pointerdown", this.onRotateHandleDown);
     this.selBox.addChild(this.rotateHandle);
     this.boxOutline.eventMode = "none";
-    this.world.addChild(this.selBox); // selection UI lives above the (clipped) content
+    // Multi-selection outlines and the marquee rubber-band live in world space, above content.
+    this.multiOutline = new Graphics();
+    this.multiOutline.eventMode = "none";
+    this.marqueeBox = new Graphics();
+    this.marqueeBox.eventMode = "none";
+    this.world.addChild(this.multiOutline, this.marqueeBox, this.selBox); // selection UI above the (clipped) content
     this.rebuildWorld(); // lays out artboard + layers into content
 
     // Pointer handling on the stage.
@@ -404,6 +414,20 @@ export class Scene {
       if (e.code === "Space" && !this.spaceDown) {
         this.spaceDown = true;
         canvas.style.cursor = "grab";
+        e.preventDefault();
+        return;
+      }
+      // Arrow keys nudge the selection (1px, or 10px with Shift). Document units.
+      const arrow: Record<string, [number, number]> = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+      };
+      const dir = arrow[e.key];
+      if (dir && !this.spaceDown && this.selectedIds.length) {
+        const step = e.shiftKey ? 10 : 1;
+        this.nudgeSelection(dir[0] * step, dir[1] * step);
         e.preventDefault();
       }
     });
@@ -501,8 +525,8 @@ export class Scene {
   }
 
   private rebuildGobo() {
-    // "prompt" is verbal-only — it guides the final bake but renders no mask on the canvas.
-    if (this.goboState.pattern === "none" || this.goboState.pattern === "prompt") {
+    // Only a visible image-based gobo renders a mask; hide otherwise (incl. before the image loads).
+    if (this.goboState.pattern !== "image" || !this.goboImg || !this.goboState.visible) {
       if (this.gobo) this.gobo.visible = false;
       return;
     }
@@ -529,7 +553,7 @@ export class Scene {
 
   /** A fresh canvas of the current gobo pattern for PSD export (null when off). */
   getGoboCanvas(): HTMLCanvasElement | null {
-    if (this.goboState.pattern === "none") return null;
+    if (this.goboState.pattern !== "image" || !this.goboImg || !this.goboState.visible) return null;
     const c = document.createElement("canvas");
     c.width = this.width;
     c.height = this.height;
@@ -567,15 +591,37 @@ export class Scene {
       };
       return;
     }
-    // Reached the stage = clicked empty space (sprites/handles stop propagation) → deselect.
-    this.selectLayer(null);
+    // Reached the stage = clicked empty space (sprites/handles stop propagation) → start a
+    // marquee drag-select. A zero-drag click resolves to a deselect in onUp (Shift keeps selection).
+    const local = this.world.toLocal(e.global);
+    this.action = {
+      type: "marquee",
+      startWorld: { x: local.x, y: local.y },
+      curWorld: { x: local.x, y: local.y },
+      additive: e.shiftKey,
+      moved: false,
+    };
   };
 
   private onLayerDown(layer: Layer, e: FederatedPointerEvent) {
     if (this.spaceDown) return; // let the stage handle panning
-    this.selectLayer(layer.id);
+    const additive = e.shiftKey;
+    const toggle = e.metaKey || e.ctrlKey;
+    if (toggle) {
+      this.toggleSelect(layer.id);
+    } else if (additive) {
+      if (!this.selectedIds.includes(layer.id)) this.select([...this.selectedIds, layer.id]);
+    } else if (!this.selectedIds.includes(layer.id)) {
+      // Clicking an unselected layer with no modifier selects just it; clicking one already in
+      // the selection keeps the whole selection so the group can be dragged together.
+      this.select([layer.id]);
+    }
+    // Drag every currently selected, unlocked layer as a group.
     const local = this.world.toLocal(e.global);
-    this.action = { type: "move", layer, dx: local.x - layer.sprite.x, dy: local.y - layer.sprite.y };
+    const targets: MoveTarget[] = this.selectedLayers()
+      .filter((l) => !l.locked)
+      .map((l) => ({ layer: l, dx: local.x - l.sprite.x, dy: local.y - l.sprite.y }));
+    this.action = { type: "move", targets, moved: false };
     e.stopPropagation();
   }
 
@@ -617,7 +663,14 @@ export class Scene {
     }
     if (a.type === "move") {
       const local = this.world.toLocal(g);
-      a.layer.sprite.position.set(local.x - a.dx, local.y - a.dy);
+      for (const t of a.targets) t.layer.sprite.position.set(local.x - t.dx, local.y - t.dy);
+      a.moved = true;
+    } else if (a.type === "marquee") {
+      const local = this.world.toLocal(g);
+      a.curWorld = { x: local.x, y: local.y };
+      a.moved = true;
+      this.drawMarquee(a.startWorld, a.curWorld);
+      return;
     } else if (a.type === "scale") {
       const center = this.world.toGlobal(new Point(a.layer.sprite.x, a.layer.sprite.y));
       const f = dist(center, g) / a.startDist;
@@ -632,10 +685,60 @@ export class Scene {
   };
 
   private onUp = () => {
-    const wasEdit = this.action !== null && this.action.type !== "pan";
+    const a = this.action;
     this.action = null;
-    if (wasEdit) this.onChange?.(); // a move/scale/rotate just committed
+    if (!a) return;
+    if (a.type === "marquee") {
+      this.marqueeBox.clear();
+      if (a.moved) {
+        this.applyMarquee(a.startWorld, a.curWorld, a.additive);
+      } else if (!a.additive) {
+        this.select([]); // zero-drag click on empty space = deselect
+      }
+      return;
+    }
+    // A move/scale/rotate just finished → commit one history step + autosave.
+    const wasEdit =
+      a.type === "scale" || a.type === "rotate" || (a.type === "move" && a.moved);
+    if (wasEdit) {
+      this.commit();
+      this.onChange?.();
+    }
   };
+
+  /** Draw the rubber-band rectangle (world-space corners). */
+  private drawMarquee(a: { x: number; y: number }, b: { x: number; y: number }) {
+    const x = Math.min(a.x, b.x);
+    const y = Math.min(a.y, b.y);
+    const w = Math.abs(b.x - a.x);
+    const h = Math.abs(b.y - a.y);
+    const lw = 1 / this.worldScale;
+    this.marqueeBox
+      .clear()
+      .lineStyle(lw, 0x2680eb, 1)
+      .beginFill(0x2680eb, 0.1)
+      .drawRect(x, y, w, h)
+      .endFill();
+  }
+
+  /** Select every unlocked, visible layer whose bounds intersect the marquee rect. */
+  private applyMarquee(start: { x: number; y: number }, end: { x: number; y: number }, additive: boolean) {
+    // Convert the world-space marquee corners to global (screen) space to compare against
+    // sprite.getBounds(), which returns global-space rectangles.
+    const g0 = this.world.toGlobal(new Point(start.x, start.y));
+    const g1 = this.world.toGlobal(new Point(end.x, end.y));
+    const rx = Math.min(g0.x, g1.x);
+    const ry = Math.min(g0.y, g1.y);
+    const rw = Math.abs(g1.x - g0.x);
+    const rh = Math.abs(g1.y - g0.y);
+    const hits: string[] = [];
+    for (const l of this.layers) {
+      if (l.locked || !l.visible) continue;
+      const b = l.sprite.getBounds();
+      if (b.x < rx + rw && b.x + b.width > rx && b.y < ry + rh && b.y + b.height > ry) hits.push(l.id);
+    }
+    this.select(additive ? [...this.selectedIds, ...hits.filter((id) => !this.selectedIds.includes(id))] : hits);
+  }
 
   private emit() {
     this.onLayersChanged?.();
@@ -649,7 +752,8 @@ export class Scene {
     name: string,
     tex: Texture,
     withShadow: boolean,
-    srcUrl?: string
+    srcUrl?: string,
+    trimmed = false
   ): Layer {
     const grade = new RelightFilter();
     grade.setParams(this.lightParams);
@@ -672,8 +776,10 @@ export class Scene {
       sprite,
       grade,
       visible: true,
+      locked: false,
       seq,
       srcUrl,
+      trimmed,
       shadowDist: 1,
       exposure: 1,
     };
@@ -712,8 +818,16 @@ export class Scene {
     if (this.gobo) this.content.addChild(this.gobo); // dapple/shadow multiply over all
   }
 
+  /** The primary selected layer (last selected) — drives single-select handles & per-layer controls. */
   private selected(): Layer | undefined {
-    return this.layers.find((l) => l.id === this.selectedId);
+    const id = this.selectedIds[this.selectedIds.length - 1];
+    return id ? this.layers.find((l) => l.id === id) : undefined;
+  }
+
+  private selectedLayers(): Layer[] {
+    return this.selectedIds
+      .map((id) => this.layers.find((l) => l.id === id))
+      .filter((l): l is Layer => !!l);
   }
 
   /** Add a background as a new layer. New backgrounds stack above older ones but stay
@@ -729,19 +843,21 @@ export class Scene {
     if (insertAt < 0) this.layers.push(layer);
     else this.layers.splice(insertAt, 0, layer);
     this.rebuildWorld();
+    this.commit();
     this.emit();
   }
 
   /** Add a product as a new movable layer on top (multiple products allowed). */
   async addProduct(url: string, name: string) {
-    const tex = await loadTrimmedTexture(url);
-    const layer = this.makeLayer("product", name, tex, true, url);
+    const { tex, url: cropped } = await loadTrimmedTexture(url);
+    const layer = this.makeLayer("product", name, tex, true, cropped, true);
     layer.sprite.position.set(this.width / 2, this.height / 2);
     layer.sprite.scale.set(1); // native 1:1 — on-canvas size reflects the product's true resolution
     this.layers.push(layer); // top
     this.rebuildWorld();
     this.syncShadows();
     this.selectLayer(layer.id);
+    this.commit();
     this.emit();
   }
 
@@ -750,7 +866,7 @@ export class Scene {
     const i = this.layers.findIndex((l) => l.id === id);
     if (i < 0) return;
     const src = this.layers[i];
-    const dup = this.makeLayer(src.kind, `${src.name} copy`, src.sprite.texture, !!src.shadow, src.srcUrl);
+    const dup = this.makeLayer(src.kind, `${src.name} copy`, src.sprite.texture, !!src.shadow, src.srcUrl, src.trimmed);
     dup.shadowDist = src.shadowDist; // keep the original's tuned shadow length
     dup.sprite.position.set(src.sprite.x + 24, src.sprite.y + 24);
     dup.sprite.scale.set(src.sprite.scale.x, src.sprite.scale.y);
@@ -760,6 +876,7 @@ export class Scene {
     this.rebuildWorld();
     this.syncShadows();
     this.selectLayer(dup.id);
+    this.commit();
     this.emit();
   }
 
@@ -767,21 +884,24 @@ export class Scene {
     const l = this.layers.find((x) => x.id === id);
     if (!l) return;
     const trimmed = name.trim();
-    if (trimmed) l.name = trimmed;
+    if (!trimmed || trimmed === l.name) return;
+    l.name = trimmed;
+    this.commit();
     this.emit();
   }
 
   /** Add a prop as its own (transparent) movable layer on top. */
   async addProp(url: string, name = "Prop") {
-    const tex = await loadTrimmedTexture(url);
+    const { tex, url: cropped } = await loadTrimmedTexture(url);
     const propCount = this.layers.filter((l) => l.kind === "prop").length;
-    const layer = this.makeLayer("prop", `${name} ${propCount + 1}`, tex, true, url);
+    const layer = this.makeLayer("prop", `${name} ${propCount + 1}`, tex, true, cropped, true);
     layer.sprite.position.set(this.width / 2, this.height / 2);
     layer.sprite.scale.set((this.width * 0.3) / tex.width);
     this.layers.push(layer); // top
     this.rebuildWorld();
     this.syncShadows();
     this.selectLayer(layer.id);
+    this.commit();
     this.emit();
   }
 
@@ -799,6 +919,8 @@ export class Scene {
       srcUrl: l.srcUrl ?? "",
       shadowDist: l.shadowDist,
       exposure: l.exposure,
+      locked: l.locked,
+      trimmed: l.trimmed,
     }));
   }
 
@@ -809,7 +931,7 @@ export class Scene {
       l.shadow?.destroy();
     }
     this.layers = [];
-    this.selectedId = null;
+    this.selectedIds = [];
     this.rebuildWorld();
     this.refreshSelection();
     this.emit();
@@ -820,9 +942,26 @@ export class Scene {
     this.clearLayers();
     for (const s of serialized) {
       if (!s.srcUrl) continue;
-      const tex = s.kind === "background" ? await loadTexture(s.srcUrl) : await loadTrimmedTexture(s.srcUrl);
-      const layer = this.makeLayer(s.kind, s.name, tex, s.kind !== "background", s.srcUrl);
+      let tex: Texture;
+      let srcUrl = s.srcUrl;
+      let trimmed = false;
+      if (s.kind === "background") {
+        tex = await loadTexture(s.srcUrl);
+      } else if (s.trimmed) {
+        tex = await loadTexture(s.srcUrl); // already cropped — no pixel scan
+        trimmed = true;
+      } else {
+        // Legacy project: trim once now, adopt the cropped image, and mark it so it never
+        // scans again (the next autosave persists srcUrl + trimmed).
+        const r = await loadTrimmedTexture(s.srcUrl);
+        tex = r.tex;
+        srcUrl = r.url;
+        trimmed = true;
+      }
+      const layer = this.makeLayer(s.kind, s.name, tex, s.kind !== "background", srcUrl, trimmed);
       layer.visible = s.visible;
+      layer.locked = s.locked ?? false;
+      if (layer.locked) layer.sprite.eventMode = "none";
       layer.shadowDist = s.shadowDist ?? 1;
       layer.exposure = s.exposure ?? 1;
       this.applyExposure(layer);
@@ -833,6 +972,7 @@ export class Scene {
     }
     this.rebuildWorld();
     this.syncShadows();
+    this.resetHistory();
     this.emit();
   }
 
@@ -863,7 +1003,8 @@ export class Scene {
         name: l.name,
         kind: l.kind,
         visible: l.visible,
-        selected: l.id === this.selectedId,
+        selected: this.selectedIds.includes(l.id),
+        locked: l.locked,
         shadowDist: l.shadowDist,
         exposure: l.exposure,
       }));
@@ -877,9 +1018,66 @@ export class Scene {
     this.onChange?.();
   }
 
-  selectLayer(id: string | null) {
-    this.selectedId = id;
+  // ---- Selection API ----
+
+  /** Replace the selection with the given ids (locked layers are dropped, order preserved). */
+  select(ids: string[]) {
+    const seen = new Set<string>();
+    this.selectedIds = ids.filter((id) => {
+      const l = this.layers.find((x) => x.id === id);
+      if (!l || l.locked || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
     this.refreshSelection();
+    this.emit();
+  }
+
+  /** Add or remove one layer from the selection (Cmd/Ctrl-click). */
+  toggleSelect(id: string) {
+    const l = this.layers.find((x) => x.id === id);
+    if (!l || l.locked) return;
+    this.select(
+      this.selectedIds.includes(id) ? this.selectedIds.filter((x) => x !== id) : [...this.selectedIds, id]
+    );
+  }
+
+  /** Shift-click: select the contiguous range (in panel/top-first order) from the primary to `id`. */
+  addRange(id: string) {
+    const order = this.layers.slice().reverse().map((l) => l.id); // top-first (panel order)
+    const anchor = this.selectedIds[this.selectedIds.length - 1];
+    if (!anchor) return this.select([id]);
+    const a = order.indexOf(anchor);
+    const b = order.indexOf(id);
+    if (a < 0 || b < 0) return this.select([id]);
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    this.select([...this.selectedIds, ...order.slice(lo, hi + 1)]);
+  }
+
+  /** Back-compat single-select wrapper (null clears). */
+  selectLayer(id: string | null) {
+    this.select(id ? [id] : []);
+  }
+
+  /** Nudge every selected, unlocked layer by (dx,dy) document units. Commits one coalesced step. */
+  nudgeSelection(dx: number, dy: number) {
+    const targets = this.selectedLayers().filter((l) => !l.locked);
+    if (!targets.length) return;
+    for (const l of targets) l.sprite.position.set(l.sprite.x + dx, l.sprite.y + dy);
+    this.syncShadows();
+    this.refreshSelection();
+    this.commit("nudge");
+    this.onChange?.();
+  }
+
+  setLayerLocked(id: string, locked: boolean) {
+    const l = this.layers.find((x) => x.id === id);
+    if (!l || l.locked === locked) return;
+    l.locked = locked;
+    l.sprite.eventMode = locked ? "none" : "static";
+    if (locked) this.selectedIds = this.selectedIds.filter((x) => x !== id);
+    this.refreshSelection();
+    this.commit();
     this.emit();
   }
 
@@ -890,6 +1088,7 @@ export class Scene {
     l.sprite.visible = visible;
     if (l.shadow) l.shadow.visible = visible;
     this.refreshSelection();
+    this.commit();
     this.emit();
   }
 
@@ -899,9 +1098,75 @@ export class Scene {
     const [l] = this.layers.splice(i, 1);
     l.sprite.destroy();
     l.shadow?.destroy();
-    if (this.selectedId === id) this.selectedId = null;
+    this.selectedIds = this.selectedIds.filter((x) => x !== id);
     this.rebuildWorld();
     this.refreshSelection();
+    this.commit();
+    this.emit();
+  }
+
+  /** Delete every selected, unlocked layer as one undo step (locked layers can't be selected). */
+  removeSelected() {
+    const ids = this.selectedLayers().filter((l) => !l.locked).map((l) => l.id);
+    if (!ids.length) return;
+    for (const id of ids) {
+      const i = this.layers.findIndex((l) => l.id === id);
+      if (i < 0) continue;
+      const [l] = this.layers.splice(i, 1);
+      l.sprite.destroy();
+      l.shadow?.destroy();
+    }
+    this.selectedIds = [];
+    this.rebuildWorld();
+    this.refreshSelection();
+    this.commit();
+    this.emit();
+  }
+
+  // ---- Clipboard ----
+
+  /** Snapshot the selected layers for the clipboard (keeps live textures so paste never re-trims). */
+  copySelection(): ClipboardEntry[] {
+    return this.selectedLayers().map((l) => ({
+      tex: l.sprite.texture,
+      srcUrl: l.srcUrl,
+      trimmed: l.trimmed,
+      kind: l.kind,
+      name: l.name,
+      x: l.sprite.x,
+      y: l.sprite.y,
+      scaleX: l.sprite.scale.x,
+      scaleY: l.sprite.scale.y,
+      rotation: l.sprite.rotation,
+      shadowDist: l.shadowDist,
+      exposure: l.exposure,
+      locked: l.locked,
+      hasShadow: !!l.shadow,
+    }));
+  }
+
+  /** Paste clipboard entries as new top layers, offset from the originals, and select them. */
+  pasteEntries(entries: ClipboardEntry[]) {
+    if (!entries.length) return;
+    const newIds: string[] = [];
+    for (const e of entries) {
+      const layer = this.makeLayer(e.kind, e.name, e.tex, e.hasShadow, e.srcUrl, e.trimmed);
+      layer.shadowDist = e.shadowDist;
+      layer.exposure = e.exposure;
+      layer.locked = e.locked;
+      this.applyExposure(layer);
+      layer.sprite.position.set(e.x + 24, e.y + 24);
+      layer.sprite.scale.set(e.scaleX, e.scaleY);
+      layer.sprite.rotation = e.rotation;
+      if (e.locked) layer.sprite.eventMode = "none";
+      this.layers.push(layer);
+      newIds.push(layer.id);
+    }
+    this.rebuildWorld();
+    this.syncShadows();
+    this.selectedIds = newIds.filter((id) => !this.layers.find((l) => l.id === id)?.locked);
+    this.refreshSelection();
+    this.commit();
     this.emit();
   }
 
@@ -911,14 +1176,157 @@ export class Scene {
     this.layers.sort((a, b) => bottomFirst.indexOf(a.id) - bottomFirst.indexOf(b.id));
     this.rebuildWorld();
     this.refreshSelection();
+    this.commit();
     this.emit();
+  }
+
+  // ---- Undo / redo (element & layer actions) ----
+
+  private snapshot(): Snapshot {
+    return {
+      entries: this.layers.map((l) => ({
+        id: l.id,
+        name: l.name,
+        kind: l.kind,
+        visible: l.visible,
+        locked: l.locked,
+        trimmed: l.trimmed,
+        srcUrl: l.srcUrl,
+        x: l.sprite.x,
+        y: l.sprite.y,
+        scaleX: l.sprite.scale.x,
+        scaleY: l.sprite.scale.y,
+        rotation: l.sprite.rotation,
+        shadowDist: l.shadowDist,
+        exposure: l.exposure,
+        hasShadow: !!l.shadow,
+        tex: l.sprite.texture,
+      })),
+      order: this.layers.map((l) => l.id),
+      selectedIds: [...this.selectedIds],
+    };
+  }
+
+  /** Reconcile the live scene to a snapshot: reuse surviving layers in place, recreate deleted
+   *  ones from their live texture (no re-decode/re-trim), and drop ones no longer present. */
+  private restore(snap: Snapshot) {
+    const byId = new Map(this.layers.map((l) => [l.id, l]));
+    const wantIds = new Set(snap.entries.map((e) => e.id));
+    for (const l of this.layers) {
+      if (!wantIds.has(l.id)) {
+        l.sprite.destroy();
+        l.shadow?.destroy();
+      }
+    }
+    const next: Layer[] = [];
+    for (const e of snap.entries) {
+      let l = byId.get(e.id);
+      if (!l) {
+        l = this.makeLayer(e.kind, e.name, e.tex, e.hasShadow, e.srcUrl, e.trimmed);
+        l.id = e.id; // reuse the original id so selection/order match (idCounter only ever grows)
+      }
+      l.name = e.name;
+      l.visible = e.visible;
+      l.locked = e.locked;
+      l.trimmed = e.trimmed;
+      l.srcUrl = e.srcUrl;
+      l.shadowDist = e.shadowDist;
+      l.exposure = e.exposure;
+      l.sprite.position.set(e.x, e.y);
+      l.sprite.scale.set(e.scaleX, e.scaleY);
+      l.sprite.rotation = e.rotation;
+      l.sprite.visible = e.visible;
+      l.sprite.eventMode = e.locked ? "none" : "static";
+      this.applyExposure(l);
+      next.push(l);
+    }
+    this.layers = next;
+    this.selectedIds = snap.selectedIds.filter((id) => next.some((l) => l.id === id));
+    this.rebuildWorld();
+    this.syncShadows();
+    this.refreshSelection();
+    this.onLayersChanged?.();
+  }
+
+  /** Commit the current state as one history step. `kind` enables coalescing of rapid bursts
+   *  of the same action (e.g. arrow-key nudges) into a single undo step. */
+  private commit(kind = "") {
+    if (!this.present) {
+      this.present = this.snapshot();
+      return;
+    }
+    const now = performance.now();
+    const coalesce = kind !== "" && kind === this.lastCommitKind && now - this.lastCommitAt < 500;
+    if (!coalesce) {
+      this.past.push(this.present);
+      if (this.past.length > Scene.HISTORY_CAP) this.past.shift();
+      this.future = [];
+    }
+    this.present = this.snapshot();
+    this.lastCommitKind = kind;
+    this.lastCommitAt = now;
+  }
+
+  /** Public commit used by the UI for actions that don't route through a scene mutator
+   *  (e.g. committing a slider drag on release). */
+  commitHistory() {
+    this.commit();
+  }
+
+  private resetHistory() {
+    this.past = [];
+    this.future = [];
+    this.present = this.snapshot();
+    this.lastCommitKind = "";
+    this.lastCommitAt = 0;
+  }
+
+  canUndo() {
+    return this.past.length > 0;
+  }
+  canRedo() {
+    return this.future.length > 0;
+  }
+
+  undo() {
+    if (!this.past.length || !this.present) return;
+    this.future.push(this.present);
+    this.present = this.past.pop()!;
+    this.restore(this.present);
+    this.lastCommitKind = "";
+    this.onChange?.();
+  }
+
+  redo() {
+    if (!this.future.length || !this.present) return;
+    this.past.push(this.present);
+    this.present = this.future.pop()!;
+    this.restore(this.present);
+    this.lastCommitKind = "";
+    this.onChange?.();
   }
 
   // ---- Selection box ----
 
   private refreshSelection() {
-    const layer = this.selected();
-    if (!layer || !layer.visible) {
+    this.multiOutline.clear();
+    const visibleSel = this.selectedLayers().filter((l) => l.visible);
+    // Multiple selected → plain outlines only (scale/rotate handles are single-select only).
+    if (visibleSel.length > 1) {
+      this.selBox.visible = false;
+      const lw = 2 / this.worldScale;
+      this.multiOutline.lineStyle(lw, 0x2680eb, 1);
+      for (const l of visibleSel) {
+        const sp = l.sprite;
+        const hw = (sp.texture.width * Math.abs(sp.scale.x)) / 2;
+        const hh = (sp.texture.height * Math.abs(sp.scale.y)) / 2;
+        // Approximate box (axis-aligned around center; ignores per-layer rotation for the group hint).
+        this.multiOutline.drawRect(sp.x - hw, sp.y - hh, hw * 2, hh * 2);
+      }
+      return;
+    }
+    const layer = visibleSel.length === 1 ? visibleSel[0] : undefined;
+    if (!layer) {
       this.selBox.visible = false;
       return;
     }
@@ -1078,6 +1486,20 @@ export class Scene {
     return c;
   }
 
+  /** A small gel-gradient swatch (data URL) to send to the final bake as a color reference,
+   *  drawn at the document aspect ratio so the gradient direction matches the scene. Null when off. */
+  getGelDataURL(maxEdge = 512): string | null {
+    if (this.gelStrength <= 0) return null;
+    const scale = Math.min(1, maxEdge / Math.max(this.width, this.height));
+    const w = Math.max(1, Math.round(this.width * scale));
+    const h = Math.max(1, Math.round(this.height * scale));
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    drawGelGradient(c.getContext("2d")!, w, h, this.gelHi, this.gelLo, this.gelAngle, this.gelMix);
+    return c.toDataURL("image/png");
+  }
+
   /** Render each layer to its own document-sized canvas (bottom-first) for PSD export.
    *  Each layer's pixels include its companion shadow; camera/selection are ignored. */
   exportLayers(): { name: string; visible: boolean; canvas: HTMLCanvasElement }[] {
@@ -1090,6 +1512,8 @@ export class Scene {
     this.world.scale.set(1);
     this.world.position.set(0, 0);
     this.selBox.visible = false;
+    this.multiOutline.visible = false;
+    this.marqueeBox.visible = false;
     this.artboard.visible = false;
     if (this.gobo) this.gobo.visible = false; // exported separately as its own layer
     if (this.gelSprite) this.gelSprite.visible = false;
@@ -1123,6 +1547,8 @@ export class Scene {
     this.world.scale.set(sx, sy);
     this.world.position.set(px, py);
     this.artboard.visible = true;
+    this.multiOutline.visible = true;
+    this.marqueeBox.visible = true;
     if (this.gobo) this.gobo.visible = goboVisible;
     if (this.gelSprite) this.gelSprite.visible = gelVisible;
     this.refreshSelection();
@@ -1143,6 +1569,8 @@ export class Scene {
     this.world.scale.set(1);
     this.world.position.set(0, 0);
     this.selBox.visible = false;
+    this.multiOutline.visible = false;
+    this.marqueeBox.visible = false;
     this.artboard.visible = false;
     // Temporarily bias exposure for the exported reference only, then restore.
     if (exposureOffset !== 0) {
@@ -1162,6 +1590,8 @@ export class Scene {
     this.world.scale.set(sx, sy);
     this.world.position.set(px, py);
     this.selBox.visible = boxVisible;
+    this.multiOutline.visible = true;
+    this.marqueeBox.visible = true;
     this.artboard.visible = artboardVisible;
     return url;
   }

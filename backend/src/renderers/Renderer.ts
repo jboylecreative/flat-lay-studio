@@ -42,6 +42,10 @@ export interface IntegrateProductInput {
   resolution?: string;
   /** Optional textual description of the active gobo (pattern/angle/softness) to reinforce. */
   gobo?: string;
+  /** Optional textual description of the color gel (hex colors + direction) to apply. */
+  gel?: string;
+  /** Optional two-color gel gradient swatch (data URI/URL) sent as a color reference. */
+  gelRef?: string;
 }
 
 export interface GeneratePropInput {
@@ -59,10 +63,20 @@ export interface GeneratePropInput {
   resolution?: string;
 }
 
+export interface GenerateGoboInput {
+  prompt: string;
+  /** Target canvas size; renderer maps to the nearest supported aspect ratio. */
+  size?: { width: number; height: number };
+  /** Output resolution: "1K" | "2K" | "4K" (default 2K). */
+  resolution?: string;
+}
+
 export interface Renderer {
   generateBackground(input: GenerateBackgroundInput): Promise<ImageResult>;
   integrateProduct(input: IntegrateProductInput): Promise<ImageResult>;
   generateProp(input: GeneratePropInput): Promise<ImageResult>;
+  /** Generate a black-and-white gobo lighting mask at the document aspect ratio. */
+  generateGobo(input: GenerateGoboInput): Promise<ImageResult>;
   /** Cut out an uploaded product photo → transparent PNG. */
   removeBackground(input: { image: string }): Promise<ImageResult>;
 
