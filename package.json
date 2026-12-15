@@ -1,0 +1,10 @@
+{
+  "name": "flat-lay-studio",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n backend,web -c blue,green \"npm --prefix backend run dev\" \"npm --prefix web run dev\""
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

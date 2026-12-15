@@ -20,6 +20,12 @@ web/       Vite + TypeScript + PixiJS (the realtime canvas editor)
 ```
 
 ## Run
+**Both at once** (after installing each part as below, run `npm install` once at the repo root):
+```bash
+npm run dev               # backend on :8787, web on :5173, logs prefixed [backend]/[web]
+```
+Or run them separately:
+
 **Backend** (needs its own fal key):
 ```bash
 cd backend
